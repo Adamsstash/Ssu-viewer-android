@@ -1,0 +1,1073 @@
+@file:OptIn(ExperimentalMaterial3Api::class)
+
+package com.ssuviewer.app
+
+import android.content.ClipData
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.core.content.FileProvider
+import com.ssuviewer.core.EvalDefs
+import com.ssuviewer.core.Rule
+import com.ssuviewer.core.ThresholdStore
+import com.ssuviewer.core.Verdicts
+import kotlinx.coroutines.launch
+import java.io.File
+
+private val Blue = Color(0xFF1D5FA8)
+private val Grey = Color(0xFF5F6368)
+private val Red = Color(0xFFC5221F)
+
+/** Which thresholds dialog is open. */
+private sealed class Thr {
+    object None : Thr()
+    data class Password(val attempt: Int) : Thr()
+    data class Create(val intro: String, val forChange: Boolean) : Thr()
+    data class Editor(val rules: List<Rule>, val newPassword: String?) : Thr()
+}
+
+@Composable
+fun SsuApp(vm: AppViewModel) {
+    val scheme = lightColorScheme(
+        primary = Blue, onPrimary = Color.White, secondary = Color(0xFF0E7C66),
+        primaryContainer = Color(0xFFD6E3F6), onPrimaryContainer = Color(0xFF0B2D52),
+        secondaryContainer = Color(0xFFDCE7F5), onSecondaryContainer = Color(0xFF0B2D52),
+        surface = Color.White, background = Color.White,
+    )
+    MaterialTheme(colorScheme = scheme) {
+        val ctx = LocalContext.current
+        val scope = rememberCoroutineScope()
+        val snackbar = remember { SnackbarHostState() }
+        var showExport by remember { mutableStateOf<String?>(null) }    // scope when open
+        var pendingExport by remember { mutableStateOf<ExportOptions?>(null) }
+        var thr by remember { mutableStateOf<Thr>(Thr.None) }
+
+        LaunchedEffect(vm.message) {
+            val m = vm.message
+            if (m != null) {
+                vm.message = null
+                snackbar.showSnackbar(m, duration = SnackbarDuration.Long, withDismissAction = true)
+            }
+        }
+
+        val addFiles = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+            vm.addUris(uris, fromPicker = true)
+        }
+        val addFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+            if (uri != null) vm.addTree(uri)
+        }
+        val chooseExportFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+            if (uri != null) {
+                vm.setExportFolder(uri)
+                pendingExport?.let { vm.startExport(it.copy(folder = uri)) }
+            }
+            pendingExport = null
+        }
+        val savePdf = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { uri ->
+            if (uri != null) scope.launch {
+                val err = try {
+                    val os = ctx.contentResolver.openOutputStream(uri, "wt")
+                    if (os == null) "Couldn't create that file." else os.use { vm.writeReport(it) }
+                } catch (e: Exception) {
+                    "Couldn't save the report: ${e.message}"
+                }
+                if (err != null) {
+                    snackbar.showSnackbar(err, withDismissAction = true)
+                } else {
+                    val r = snackbar.showSnackbar("Saved the PDF report.", actionLabel = "Open", duration = SnackbarDuration.Long)
+                    if (r == SnackbarResult.ActionPerformed) openUri(ctx, uri, "application/pdf")
+                }
+            }
+        }
+        val importThr = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri != null) scope.launch {
+                val msg = vm.importThresholds(uri)
+                vm.storeChanged()
+                thr = Thr.None
+                snackbar.showSnackbar(msg, withDismissAction = true, duration = SnackbarDuration.Long)
+            }
+        }
+        val exportThr = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+            if (uri != null) scope.launch { snackbar.showSnackbar(vm.exportThresholds(uri), withDismissAction = true) }
+        }
+
+        fun openThresholds() {
+            vm.store.load()
+            vm.storeChanged()
+            thr = when (vm.store.state) {
+                ThresholdStore.State.OK -> Thr.Password(1)
+                ThresholdStore.State.MISSING -> Thr.Create(
+                    "Create an admin password. Only someone with this password can change the post-run thresholds on this phone.", false)
+                ThresholdStore.State.TAMPERED -> Thr.Create(
+                    "The thresholds file was changed outside SSU Viewer, so it can't be trusted. Create a new admin password and set the thresholds again.", false)
+                ThresholdStore.State.UNREADABLE -> Thr.Create(
+                    "The thresholds file couldn't be read. Create a new admin password and set the thresholds again.", false)
+            }
+        }
+
+        fun sharePdf() {
+            scope.launch {
+                val dir = File(ctx.cacheDir, "reports").apply { mkdirs() }
+                val f = File(dir, vm.reportName())
+                val err = try {
+                    f.outputStream().use { vm.writeReport(it) }
+                } catch (e: Exception) {
+                    e.message
+                }
+                if (err != null) {
+                    snackbar.showSnackbar(err, withDismissAction = true)
+                    return@launch
+                }
+                val uri = FileProvider.getUriForFile(ctx, ctx.packageName + ".files", f)
+                shareUris(ctx, listOf(uri), "application/pdf", "Share the report")
+            }
+        }
+
+        val inViewer = vm.currentId != null
+        BackHandler(enabled = inViewer) {
+            if (vm.pickStage > 0) vm.cancelPick() else vm.closeFile()
+        }
+
+        if (inViewer) {
+            ViewerScreen(vm, snackbar,
+                onExport = { showExport = "selected" },
+                onThresholds = { openThresholds() },
+                onSavePdf = { savePdf.launch(vm.reportName()) },
+                onSharePdf = { sharePdf() })
+        } else {
+            FilesScreen(vm, snackbar,
+                onAddFiles = { addFiles.launch(arrayOf("*/*")) },
+                onAddFolder = { addFolder.launch(null) },
+                onExport = { showExport = if (vm.entries.any { it.checked }) "checked" else "all" },
+                onThresholds = { openThresholds() })
+        }
+
+        // ---------------- export ----------------
+        showExport?.let { sc ->
+            ExportDialog(vm, sc,
+                onDismiss = { showExport = null },
+                onChooseFolder = { chooseExportFolder.launch(vm.exportFolder) },
+                onExport = { opts ->
+                    showExport = null
+                    if (opts.ids.isEmpty()) {
+                        vm.message = "There are no files to export."
+                    } else if (vm.exportFolder == null) {
+                        pendingExport = opts
+                        chooseExportFolder.launch(null)
+                    } else {
+                        vm.startExport(opts.copy(folder = vm.exportFolder!!))
+                    }
+                })
+        }
+        val prog by vm.exportProgress.collectAsState()
+        prog?.let { p ->
+            AlertDialog(
+                onDismissRequest = {},
+                title = { Text("Exporting CSV files") },
+                text = {
+                    Column {
+                        Text(if (p.name.isNotEmpty()) "${p.stage}\n${p.name}   (file ${p.fileIndex + 1} of ${p.count})" else p.stage)
+                        Spacer(Modifier.height(12.dp))
+                        LinearProgressIndicator(
+                            progress = { ((p.fileIndex + p.fraction) / maxOf(1, p.count)).coerceIn(0f, 1f) },
+                            modifier = Modifier.fillMaxWidth())
+                    }
+                },
+                confirmButton = { TextButton(onClick = { vm.cancelExport() }) { Text("Cancel") } },
+            )
+        }
+        vm.exportOutcome?.let { o ->
+            val nCsv = o.written.size
+            var text = "Wrote $nCsv CSV file${if (nCsv == 1) "" else "s"} from ${o.filesOk} .ssu file${if (o.filesOk == 1) "" else "s"}" +
+                " to the folder “${o.folderName}”."
+            if (o.cancelled) text = "Export cancelled. $text"
+            if (o.errors.isNotEmpty()) {
+                text += "\n\n${o.errors.size} file${if (o.errors.size == 1) "" else "s"} could not be exported:"
+                for ((n, e) in o.errors.take(8)) text += "\n  $n: $e"
+            }
+            AlertDialog(
+                onDismissRequest = { vm.exportOutcome = null },
+                title = { Text(APP_NAME) },
+                text = { Text(text, modifier = Modifier.verticalScroll(rememberScrollState())) },
+                confirmButton = { TextButton(onClick = { vm.exportOutcome = null }) { Text("Close") } },
+                dismissButton = {
+                    if (o.written.isNotEmpty()) TextButton(onClick = {
+                        shareUris(ctx, o.written.map { it.first }, "text/csv", "Share the CSV files")
+                    }) { Text("Share") }
+                },
+            )
+        }
+
+        // ---------------- thresholds ----------------
+        when (val t = thr) {
+            is Thr.None -> {}
+            is Thr.Password -> PasswordDialog(t.attempt,
+                onCancel = { thr = Thr.None },
+                check = { pw -> vm.checkPassword(pw) },
+                onResult = { ok ->
+                    thr = if (ok) Thr.Editor(vm.store.rules, null)
+                    else if (t.attempt >= 3) Thr.None else Thr.Password(t.attempt + 1)
+                    if (!ok) vm.message = "That password isn't right."
+                })
+            is Thr.Create -> NewPasswordDialog(
+                title = if (t.forChange) "Change admin password" else "Create admin password",
+                intro = t.intro,
+                onCancel = { thr = if (t.forChange) Thr.Editor(editorRules ?: vm.store.rules, editorPw) else Thr.None },
+                onOk = { pw ->
+                    thr = if (t.forChange) Thr.Editor(editorRules ?: vm.store.rules, pw)
+                    else Thr.Editor(EvalDefs.DEFAULT_RULES, pw)
+                })
+            is Thr.Editor -> ThresholdsEditor(vm, t.rules, t.newPassword,
+                onCancel = { thr = Thr.None },
+                onChangePassword = { current ->
+                    editorRules = current
+                    editorPw = t.newPassword
+                    thr = Thr.Create("The new password takes effect when you tap Save.", true)
+                },
+                onImport = { importThr.launch(arrayOf("*/*")) },
+                onExportFile = { exportThr.launch("thresholds.json") },
+                onSaved = {
+                    thr = Thr.None
+                    vm.storeChanged()
+                    vm.message = "Thresholds saved."
+                })
+        }
+    }
+}
+
+// The rules being edited, kept while the change-password dialog is open.
+private var editorRules: List<Rule>? = null
+private var editorPw: String? = null
+
+fun openUri(ctx: Context, uri: Uri, mime: String) {
+    try {
+        ctx.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+    } catch (e: Exception) {
+        android.widget.Toast.makeText(ctx, "No app here can open that file.", android.widget.Toast.LENGTH_LONG).show()
+    }
+}
+
+fun shareUris(ctx: Context, uris: List<Uri>, mime: String, title: String) {
+    if (uris.isEmpty()) return
+    val intent = if (uris.size == 1) {
+        Intent(Intent.ACTION_SEND).setType(mime).putExtra(Intent.EXTRA_STREAM, uris[0])
+    } else {
+        Intent(Intent.ACTION_SEND_MULTIPLE).setType(mime).putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(uris))
+    }
+    val clip = ClipData.newRawUri("", uris[0])
+    for (u in uris.drop(1)) clip.addItem(ClipData.Item(u))
+    intent.clipData = clip
+    intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    try {
+        ctx.startActivity(Intent.createChooser(intent, title))
+    } catch (e: Exception) {
+        android.widget.Toast.makeText(ctx, "No app here can share that.", android.widget.Toast.LENGTH_LONG).show()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Files screen
+// ---------------------------------------------------------------------------
+
+@Composable
+private fun FilesScreen(vm: AppViewModel, snackbar: SnackbarHostState, onAddFiles: () -> Unit, onAddFolder: () -> Unit,
+                        onExport: () -> Unit, onThresholds: () -> Unit) {
+    var menu by remember { mutableStateOf(false) }
+    var confirmRemoveAll by remember { mutableStateOf(false) }
+    val entries = vm.entries
+    val nChecked = entries.count { it.checked }
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text(APP_NAME) },
+                actions = {
+                    TextButton(onClick = onExport, enabled = entries.isNotEmpty()) {
+                        Text(if (nChecked > 0) "Export ($nChecked)" else "Export")
+                    }
+                    Box {
+                        IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, contentDescription = "More") }
+                        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                            DropdownMenuItem(text = { Text("Add folder…") }, onClick = { menu = false; onAddFolder() })
+                            DropdownMenuItem(text = { Text("Thresholds…") }, onClick = { menu = false; onThresholds() })
+                            DropdownMenuItem(text = { Text(if (vm.utc) "Times: UTC (switch to local)" else "Times: local (switch to UTC)") },
+                                onClick = { menu = false; vm.setUtcMode(!vm.utc) })
+                            HorizontalDivider()
+                            DropdownMenuItem(text = { Text("Check all") }, onClick = { menu = false; vm.checkAll(true) }, enabled = entries.isNotEmpty())
+                            DropdownMenuItem(text = { Text("Uncheck all") }, onClick = { menu = false; vm.checkAll(false) }, enabled = nChecked > 0)
+                            DropdownMenuItem(text = { Text("Remove all") }, onClick = { menu = false; confirmRemoveAll = true },
+                                enabled = entries.isNotEmpty())
+                        }
+                    }
+                },
+            )
+        },
+        floatingActionButton = {
+            ExtendedFloatingActionButton(onClick = onAddFiles, icon = { Icon(Icons.Default.Add, contentDescription = null) },
+                text = { Text("Add files") })
+        },
+        snackbarHost = { SnackbarHost(snackbar) },
+    ) { pad ->
+        if (entries.isEmpty()) {
+            Column(
+                Modifier.padding(pad).fillMaxSize().padding(24.dp),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text("Open battery snapshots", fontSize = 22.sp, color = Color(0xFF3C4043), textAlign = TextAlign.Center)
+                Spacer(Modifier.height(8.dp))
+                Text("Add .ssu files from your phone, Google Drive or email. You can also share a .ssu file to SSU Viewer from another app.",
+                    color = Color(0xFF80868B), textAlign = TextAlign.Center)
+                Spacer(Modifier.height(20.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Button(onClick = onAddFiles) { Text("Add files") }
+                    OutlinedButton(onClick = onAddFolder) { Text("Add folder") }
+                }
+            }
+        } else {
+            LazyColumn(contentPadding = PaddingValues(top = pad.calculateTopPadding(), bottom = pad.calculateBottomPadding() + 88.dp)) {
+                items(entries, key = { it.id }) { e -> FileRow(vm, e) }
+            }
+        }
+    }
+    if (confirmRemoveAll) {
+        AlertDialog(
+            onDismissRequest = { confirmRemoveAll = false },
+            title = { Text("Remove all files?") },
+            text = { Text("This removes them from SSU Viewer only. The original files aren't touched.") },
+            confirmButton = { TextButton(onClick = { confirmRemoveAll = false; vm.removeAll() }) { Text("Remove all") } },
+            dismissButton = { TextButton(onClick = { confirmRemoveAll = false }) { Text("Cancel") } },
+        )
+    }
+}
+
+@Composable
+private fun FileRow(vm: AppViewModel, e: Entry) {
+    val h = e.header
+    Row(
+        Modifier.fillMaxWidth().clickable { vm.open(e.id) }.padding(start = 4.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Checkbox(checked = e.checked, onCheckedChange = { vm.toggleChecked(e.id) })
+        Column(Modifier.weight(1f)) {
+            Text(e.name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            val line2 = listOfNotNull(
+                h?.serial?.takeIf { it.isNotEmpty() }?.let { "Serial $it" },
+                h?.memo?.takeIf { it.isNotEmpty() },
+                h?.job?.takeIf { it.isNotEmpty() }?.let { "Job $it" },
+            ).joinToString("  ·  ")
+            if (line2.isNotEmpty()) Text(line2, fontSize = 13.sp, color = Color(0xFF3C4043), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            val snap = h?.snapshotEpoch
+            if (snap != null) Text("Downloaded ${fmtTime(snap, vm.utc, false)}", fontSize = 12.sp, color = Grey)
+        }
+        val status = e.status
+        if (status.isNotEmpty()) {
+            Text(status, fontSize = 12.sp, color = if (status == "Error") Red else Grey, modifier = Modifier.padding(horizontal = 6.dp))
+        }
+        IconButton(onClick = { vm.remove(e.id) }) { Icon(Icons.Default.Close, contentDescription = "Remove", tint = Grey) }
+    }
+    HorizontalDivider(color = Color(0xFFEEF0F2))
+}
+
+// ---------------------------------------------------------------------------
+// Viewer screen
+// ---------------------------------------------------------------------------
+
+@Composable
+private fun ViewerScreen(vm: AppViewModel, snackbar: SnackbarHostState, onExport: () -> Unit, onThresholds: () -> Unit,
+                         onSavePdf: () -> Unit, onSharePdf: () -> Unit) {
+    val e = vm.currentEntry()
+    val v = vm.view
+    var menu by remember { mutableStateOf(false) }
+    var showInfo by remember { mutableStateOf(false) }
+    var showChannels by remember { mutableStateOf(false) }
+    var showResults by remember { mutableStateOf(false) }
+    var sessionMenu by remember { mutableStateOf(false) }
+    var sessionLabel by remember(v) { mutableStateOf("Whole log") }
+    var cursorText by remember { mutableStateOf("") }
+    LaunchedEffect(v) { cursorText = "" }
+    val plot = remember { arrayOfNulls<PlotView>(1) }
+    val result = vm.result
+
+    LaunchedEffect(vm.runPicked) {
+        if (vm.runPicked > 0) showResults = true
+    }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                navigationIcon = {
+                    IconButton(onClick = { vm.closeFile() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
+                },
+                title = {
+                    val hh = v?.header ?: e?.header
+                    val titleText = if (hh != null && hh.serial.isNotEmpty()) {
+                        listOfNotNull("Serial ${hh.serial}", hh.memo.takeIf { it.isNotEmpty() }).joinToString(" \u00b7 ")
+                    } else e?.name ?: ""
+                    Column {
+                        Text(titleText, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 18.sp)
+                        Text(e?.name ?: "", maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 12.sp, color = Grey)
+                    }
+                },
+                actions = {
+                    IconButton(onClick = { showInfo = true }) { Icon(Icons.Default.Info, contentDescription = "File info") }
+                    Box {
+                        IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, contentDescription = "More") }
+                        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                            DropdownMenuItem(text = { Text("Channels…") }, onClick = { menu = false; showChannels = true }, enabled = v != null)
+                            DropdownMenuItem(text = { Text("Export this file…") }, onClick = { menu = false; onExport() })
+                            DropdownMenuItem(text = { Text("Fit all") }, onClick = { menu = false; plot[0]?.fitAll(); sessionLabel = "Whole log" },
+                                enabled = v != null)
+                            HorizontalDivider()
+                            DropdownMenuItem(text = { Text("Select run") }, onClick = { menu = false; vm.startPick() }, enabled = v != null)
+                            DropdownMenuItem(text = { Text("Clear run") }, onClick = { menu = false; vm.clearRun() }, enabled = vm.run != null)
+                            DropdownMenuItem(text = { Text("Evaluation results") }, onClick = { menu = false; showResults = true },
+                                enabled = result != null)
+                            DropdownMenuItem(text = { Text("Thresholds…") }, onClick = { menu = false; onThresholds() })
+                            HorizontalDivider()
+                            DropdownMenuItem(text = { Text(if (vm.utc) "Times: UTC (switch to local)" else "Times: local (switch to UTC)") },
+                                onClick = { menu = false; vm.setUtcMode(!vm.utc) })
+                        }
+                    }
+                },
+            )
+        },
+        bottomBar = {
+            if (result != null && vm.pickStage == 0) {
+                val verdict = Verdicts.of(result, vm.store.also { vm.storeVersion })
+                Surface(color = Color(verdict.color), modifier = Modifier.fillMaxWidth().clickable { showResults = true }) {
+                    Row(Modifier.navigationBarsPadding().padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(verdict.text, color = Color.White, fontWeight = FontWeight.Bold, fontSize = if (verdict.pass != null) 16.sp else 13.sp,
+                            modifier = Modifier.weight(1f))
+                        Text("Details", color = Color.White, fontSize = 13.sp)
+                    }
+                }
+            }
+        },
+        snackbarHost = { SnackbarHost(snackbar) },
+    ) { pad ->
+        Column(Modifier.padding(pad).fillMaxSize()) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.weight(1f)) {
+                    OutlinedButton(onClick = { sessionMenu = true }, enabled = v != null, contentPadding = PaddingValues(horizontal = 10.dp)) {
+                        Text("Show: $sessionLabel", maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 13.sp, modifier = Modifier.weight(1f, false))
+                        Icon(Icons.Default.ArrowDropDown, contentDescription = null)
+                    }
+                    DropdownMenu(expanded = sessionMenu, onDismissRequest = { sessionMenu = false }) {
+                        DropdownMenuItem(text = { Text("Whole log") }, onClick = {
+                            sessionMenu = false; sessionLabel = "Whole log"; plot[0]?.fitAll()
+                        })
+                        v?.sessions?.forEach { s ->
+                            val label = "Session ${s.number}: ${fmtTime(s.t0, vm.utc, false)} to ${fmtTime(s.t1, vm.utc, false)} " +
+                                "(${String.format(java.util.Locale.US, "%.1f", s.awakeSec / 3600.0)} h awake)"
+                            DropdownMenuItem(text = { Text(label, fontSize = 14.sp) }, onClick = {
+                                sessionMenu = false; sessionLabel = "Session ${s.number}"; plot[0]?.zoomTo(s.t0, s.t1)
+                            })
+                        }
+                    }
+                }
+                Spacer(Modifier.width(8.dp))
+                if (vm.pickStage > 0) {
+                    OutlinedButton(onClick = { vm.cancelPick() }) { Text("Cancel") }
+                } else {
+                    FilledTonalButton(onClick = { vm.startPick() }, enabled = v != null) { Text("Select run") }
+                }
+            }
+            val hint = when {
+                vm.pickStage == 1 -> "Tap the START of the run on any plot."
+                vm.pickStage == 2 -> "Now tap the END of the run."
+                cursorText.isNotEmpty() -> cursorText
+                vm.run != null -> "Drag the shaded area's edges to adjust the run."
+                else -> "Pinch to zoom · drag to pan · tap to read values · double-tap to fit"
+            }
+            Text(hint, fontSize = 13.sp,
+                fontWeight = if (vm.pickStage > 0 || cursorText.isNotEmpty()) FontWeight.SemiBold else FontWeight.Normal,
+                color = if (vm.pickStage > 0) Blue else Color(0xFF202124),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp), maxLines = 1)
+            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                when {
+                    vm.loading != null -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        CircularProgressIndicator()
+                        Spacer(Modifier.height(12.dp))
+                        Text(vm.loading ?: "", color = Grey)
+                    }
+                    vm.loadError != null -> Text(vm.loadError ?: "", color = Red, modifier = Modifier.padding(24.dp))
+                    v != null -> {
+                        val visible = vm.visible
+                        val utc = vm.utc
+                        val run = vm.run
+                        val pickStart = vm.pickStart
+                        val pickStage = vm.pickStage
+                        @Suppress("UNUSED_VARIABLE") val sv = vm.storeVersion
+                        val rules = vm.activeRules()
+                        AndroidView(
+                            modifier = Modifier.fillMaxSize(),
+                            factory = { c ->
+                                PlotView(c).also { pv ->
+                                    plot[0] = pv
+                                    pv.onPick = { t -> vm.onPick(t) }
+                                    pv.onRunEdited = { a, b -> vm.setRun(a, b) }
+                                    pv.onCursor = { s -> cursorText = s }
+                                }
+                            },
+                            update = { pv ->
+                                pv.setData(v)
+                                pv.state.visible = visible.toList()
+                                pv.state.utc = utc
+                                pv.state.rules = rules
+                                pv.state.runStart = run?.first
+                                pv.state.runEnd = run?.second
+                                pv.state.pickStart = pickStart
+                                pv.pickStage = pickStage
+                                pv.refresh()
+                                if (pv.state.cursorMs != null) cursorText = pv.cursorText()
+                            },
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (showInfo) InfoDialog(vm, onDismiss = { showInfo = false })
+    if (showChannels && v != null) ChannelsDialog(vm, v, onDismiss = { showChannels = false })
+    if (showResults && result != null) {
+        val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(onDismissRequest = { showResults = false }, sheetState = sheet) {
+            ResultsPanel(vm, onSavePdf = onSavePdf, onSharePdf = onSharePdf, onThresholds = { showResults = false; onThresholds() },
+                onSelectAgain = { showResults = false; vm.startPick() },
+                onClear = { showResults = false; vm.clearRun() })
+        }
+    }
+}
+
+@Composable
+private fun InfoDialog(vm: AppViewModel, onDismiss: () -> Unit) {
+    val e = vm.currentEntry()
+    val v = vm.view
+    val h = v?.header ?: e?.header
+    val rows = ArrayList<Pair<String, String>>()
+    rows += "File" to (e?.name ?: "")
+    if (h != null) {
+        rows += listOf("Serial" to h.serial, "Battery" to h.batteryName, "Part" to h.part, "Job" to h.job, "Memo" to h.memo,
+            "Built" to fmtTime(h.birth.toDouble(), vm.utc),
+            "Downloaded" to (h.snapshotEpoch?.let { fmtTime(it, vm.utc) } ?: h.snapshotDate),
+            "Capacity used" to capacityText(h))
+    }
+    if (v != null) {
+        rows += "Records" to "${String.format(java.util.Locale.US, "%,d", v.records)} (${String.format(java.util.Locale.US, "%,d", v.awake)} awake)"
+        rows += "1-second data" to "${String.format(java.util.Locale.US, "%,d", v.samples)} samples in ${v.timingSessions} sessions"
+        rows += "Checksum" to when (v.crcOk) { true -> "OK"; false -> "Does not match"; null -> "Not checked" }
+    }
+    val notes = ArrayList<String>()
+    e?.error?.let { notes += it }
+    v?.warnings?.let { notes += it }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("File info") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                for ((k, value) in rows) if (value.isNotEmpty()) {
+                    Row(Modifier.padding(vertical = 3.dp)) {
+                        Text(k, color = Grey, fontSize = 14.sp, modifier = Modifier.width(112.dp))
+                        Text(value, fontSize = 14.sp)
+                    }
+                }
+                for (n in notes) Text(n, color = Red, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp))
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } },
+    )
+}
+
+@Composable
+private fun ChannelsDialog(vm: AppViewModel, v: ViewData, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Channels") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                for (c in CHANNELS) {
+                    val present = c.type in v.series
+                    Row(
+                        Modifier.fillMaxWidth().clickable(enabled = present) { vm.setChannel(c.type, c.type !in vm.visible) },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Checkbox(checked = c.type in vm.visible, onCheckedChange = { vm.setChannel(c.type, it) }, enabled = present)
+                        Text(v.series[c.type]?.name ?: c.name, color = if (present) Color(c.color) else Color(0xFFB0B4BA),
+                            fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Done") } },
+    )
+}
+
+// ---------------------------------------------------------------------------
+// Evaluation results
+// ---------------------------------------------------------------------------
+
+@Composable
+private fun ResultsPanel(vm: AppViewModel, onSavePdf: () -> Unit, onSharePdf: () -> Unit, onThresholds: () -> Unit,
+                         onSelectAgain: () -> Unit, onClear: () -> Unit) {
+    val r = vm.result ?: return
+    @Suppress("UNUSED_VARIABLE") val sv = vm.storeVersion
+    val verdict = Verdicts.of(r, vm.store)
+    val clock = com.ssuviewer.core.Clock(vm.utc)
+    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 24.dp)) {
+        Text("Post Run Evaluation", fontSize = 20.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(8.dp))
+        Surface(color = Color(verdict.color), shape = RoundedCornerShape(6.dp), modifier = Modifier.fillMaxWidth()) {
+            Text(verdict.text, color = Color.White, fontWeight = FontWeight.Bold, fontSize = if (verdict.pass != null) 18.sp else 14.sp,
+                textAlign = TextAlign.Center, modifier = Modifier.padding(12.dp))
+        }
+        Section("Run")
+        for ((k, value) in runRows(r, clock)) KeyValue(k, value)
+        Section("Checks")
+        if (r.rules.isEmpty()) {
+            Text("No thresholds are set up.", color = Grey)
+        } else {
+            for (x in r.rules) {
+                Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(x.desc, fontSize = 14.sp)
+                        Text("Measured ${x.measuredText} · fails at ${x.limitText}", fontSize = 12.sp, color = Grey)
+                    }
+                    when (x.status) {
+                        "fail" -> Text("FAIL", color = Red, fontWeight = FontWeight.Bold)
+                        "pass" -> Text("Pass", color = Color(EvalDefs.GREEN))
+                        else -> Text("No data", color = Grey)
+                    }
+                }
+                HorizontalDivider(color = Color(0xFFEEF0F2))
+            }
+        }
+        Section("Run summary")
+        if (r.stats.isEmpty()) Text("No readings in this run.", color = Grey)
+        for (st in r.stats.values) {
+            Text("${st.label}: max ${com.ssuviewer.core.Fmt.num(st.max)} ${st.unit} at ${clock.fmt(st.at)}",
+                fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 6.dp))
+            if (st.levels.isNotEmpty()) Text(levelText(st.kind, st.unit, st.levels), fontSize = 12.sp, color = Grey)
+        }
+        Spacer(Modifier.height(16.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = onSavePdf) { Text("Save PDF report") }
+            OutlinedButton(onClick = onSharePdf) { Text("Share PDF") }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 4.dp)) {
+            TextButton(onClick = onSelectAgain) { Text("Select run again") }
+            TextButton(onClick = onClear) { Text("Clear run") }
+            TextButton(onClick = onThresholds) { Text("Thresholds…") }
+        }
+    }
+}
+
+@Composable
+private fun Section(title: String) {
+    Text(title, fontSize = 16.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 16.dp, bottom = 4.dp))
+}
+
+@Composable
+private fun KeyValue(k: String, v: String) {
+    Row(Modifier.padding(vertical = 2.dp)) {
+        Text(k, color = Grey, fontSize = 14.sp, modifier = Modifier.width(96.dp))
+        Text(v, fontSize = 14.sp)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Export dialog
+// ---------------------------------------------------------------------------
+
+@Composable
+private fun ExportDialog(vm: AppViewModel, initialScope: String, onDismiss: () -> Unit, onChooseFolder: () -> Unit,
+                         onExport: (ExportOptions) -> Unit) {
+    val (fmt0, timing0, watson0) = remember { vm.exportPrefs() }
+    val current = vm.currentEntry()
+    val checked = vm.entries.filter { it.checked }
+    var scope by remember {
+        mutableStateOf(when {
+            initialScope == "selected" && current != null -> "selected"
+            initialScope == "checked" && checked.isNotEmpty() -> "checked"
+            else -> "all"
+        })
+    }
+    var fmt by remember { mutableStateOf(fmt0) }
+    var timing by remember { mutableStateOf(timing0) }
+    var watson by remember { mutableStateOf(watson0) }
+    var utc by remember { mutableStateOf(vm.utc) }
+    val folder = vm.exportFolder
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Export CSV files") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Label("Files")
+                if (current != null) Choice("This file (${current.name})", scope == "selected") { scope = "selected" }
+                if (checked.isNotEmpty()) Choice("Checked files (${checked.size})", scope == "checked") { scope = "checked" }
+                Choice("All files in the list (${vm.entries.size})", scope == "all") { scope = "all" }
+                Label("What to save")
+                Choice("Full CSV and summary CSV", fmt == "both") { fmt = "both" }
+                Choice("Full CSV only (every sample, ready to plot)", fmt == "full") { fmt = "full" }
+                Choice("Summary CSV only (one row per record, opens in Excel)", fmt == "summary") { fmt = "summary" }
+                Check("Include the 1-second data in the full CSV", timing) { timing = it }
+                Check("Also save a copy in Watson's exact layout (name_watson.csv)", watson) { watson = it }
+                Label("Times in the CSV")
+                Row {
+                    Box(Modifier.weight(1f)) { Choice("Local time", !utc) { utc = false } }
+                    Box(Modifier.weight(1f)) { Choice("UTC", utc) { utc = true } }
+                }
+                Label("Save to")
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(vm.folderName(folder), modifier = Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    TextButton(onClick = onChooseFolder) { Text(if (folder == null) "Choose folder…" else "Change…") }
+                }
+                Text("Files with the same names in that folder are replaced.", fontSize = 12.sp, color = Grey)
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                val ids = when (scope) {
+                    "selected" -> listOfNotNull(current?.id)
+                    "checked" -> checked.map { it.id }
+                    else -> vm.entries.map { it.id }
+                }
+                onExport(ExportOptions(ids, fmt, timing, watson, utc, folder ?: Uri.EMPTY))
+            }) { Text("Export") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
+@Composable
+private fun Label(text: String) {
+    Text(text, fontWeight = FontWeight.Bold, fontSize = 14.sp, modifier = Modifier.padding(top = 10.dp, bottom = 2.dp))
+}
+
+@Composable
+private fun Choice(text: String, selected: Boolean, onClick: () -> Unit) {
+    Row(Modifier.fillMaxWidth().clickable(onClick = onClick), verticalAlignment = Alignment.CenterVertically) {
+        RadioButton(selected = selected, onClick = onClick)
+        Text(text, fontSize = 14.sp)
+    }
+}
+
+@Composable
+private fun Check(text: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth().clickable { onChange(!checked) }, verticalAlignment = Alignment.CenterVertically) {
+        Checkbox(checked = checked, onCheckedChange = onChange)
+        Text(text, fontSize = 14.sp)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Thresholds
+// ---------------------------------------------------------------------------
+
+@Composable
+private fun PasswordDialog(attempt: Int, onCancel: () -> Unit, check: suspend (String) -> Boolean, onResult: (Boolean) -> Unit) {
+    var pw by remember(attempt) { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    AlertDialog(
+        onDismissRequest = { if (!busy) onCancel() },
+        title = { Text("Thresholds are locked") },
+        text = {
+            Column {
+                if (attempt > 1) Text("Try again (attempt $attempt of 3).", color = Red, fontSize = 13.sp)
+                OutlinedTextField(value = pw, onValueChange = { pw = it }, label = { Text("Admin password") }, singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password), enabled = !busy)
+                if (busy) LinearProgressIndicator(modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = !busy && pw.isNotEmpty(), onClick = {
+                busy = true
+                scope.launch {
+                    val ok = check(pw)
+                    busy = false
+                    onResult(ok)
+                }
+            }) { Text("OK") }
+        },
+        dismissButton = { TextButton(enabled = !busy, onClick = onCancel) { Text("Cancel") } },
+    )
+}
+
+@Composable
+private fun NewPasswordDialog(title: String, intro: String, onCancel: () -> Unit, onOk: (String) -> Unit) {
+    var p1 by remember { mutableStateOf("") }
+    var p2 by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+    AlertDialog(
+        onDismissRequest = onCancel,
+        title = { Text(title) },
+        text = {
+            Column {
+                Text(intro, fontSize = 14.sp)
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(value = p1, onValueChange = { p1 = it }, label = { Text("New admin password") }, singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password))
+                OutlinedTextField(value = p2, onValueChange = { p2 = it }, label = { Text("Type it again") }, singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password))
+                error?.let { Text(it, color = Red, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp)) }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                error = when {
+                    p1.length < 4 -> "Use at least 4 characters."
+                    p1 != p2 -> "The two passwords don't match."
+                    else -> null
+                }
+                if (error == null) onOk(p1)
+            }) { Text("OK") }
+        },
+        dismissButton = { TextButton(onClick = onCancel) { Text("Cancel") } },
+    )
+}
+
+private class RuleEdit(channel: String, threshold: String, mode: String, limit: String) {
+    var channel by mutableStateOf(channel)
+    var threshold by mutableStateOf(threshold)
+    var mode by mutableStateOf(mode)
+    var limit by mutableStateOf(limit)
+
+    companion object {
+        fun of(r: Rule) = RuleEdit(r.channel, com.ssuviewer.core.Fmt.num(r.threshold), r.mode, com.ssuviewer.core.Fmt.num(r.limit))
+    }
+}
+
+private fun parseNum(s: String): Double? = s.trim().replace(',', '.').toDoubleOrNull()
+
+@Composable
+private fun ThresholdsEditor(vm: AppViewModel, initial: List<Rule>, newPassword: String?, onCancel: () -> Unit,
+                             onChangePassword: (List<Rule>) -> Unit, onImport: () -> Unit, onExportFile: () -> Unit,
+                             onSaved: () -> Unit) {
+    val rows = remember { mutableStateListOf<RuleEdit>().apply { addAll(initial.map { RuleEdit.of(it) }) } }
+    var error by remember { mutableStateOf<String?>(null) }
+    var saving by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+
+    fun collect(): List<Rule>? {
+        val out = ArrayList<Rule>()
+        for (r in rows) {
+            val t = parseNum(r.threshold)
+            val l = parseNum(r.limit)
+            if (t == null || l == null) {
+                error = "Every check needs a number in both boxes."
+                return null
+            }
+            if (l <= 0) {
+                error = "Every limit needs to be more than 0."
+                return null
+            }
+            out.add(Rule(r.channel, t, r.mode, l))
+        }
+        return out
+    }
+
+    Dialog(onDismissRequest = { if (!saving) onCancel() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(Modifier.fillMaxSize(), color = Color.White) {
+            Column(Modifier.fillMaxSize().imePadding()) {
+                TopAppBar(
+                    navigationIcon = { IconButton(onClick = onCancel, enabled = !saving) { Icon(Icons.Default.Close, contentDescription = "Cancel") } },
+                    title = { Text("Post-run thresholds") },
+                    actions = {
+                        TextButton(enabled = !saving, onClick = {
+                            val rules = collect() ?: return@TextButton
+                            saving = true
+                            scope.launch {
+                                val err = vm.saveThresholds(rules, newPassword)
+                                saving = false
+                                if (err != null) error = err else onSaved()
+                            }
+                        }) { Text("Save") }
+                    },
+                )
+                if (saving) LinearProgressIndicator(Modifier.fillMaxWidth())
+                Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 12.dp)) {
+                    Text("A run fails when any of these checks reaches its limit. Shock readings are counted every 8 seconds; " +
+                        "vibration time adds up every reading at or above the level.", fontSize = 13.sp, color = Color(0xFF3C4043),
+                        modifier = Modifier.padding(vertical = 8.dp))
+                    error?.let { Text(it, color = Red, fontSize = 13.sp, modifier = Modifier.padding(bottom = 6.dp)) }
+                    for (r in rows) RuleCard(r, onRemove = { rows.remove(r) })
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(vertical = 8.dp)) {
+                        OutlinedButton(onClick = { rows.add(RuleEdit("SHOCK_XY", "30", "count", "10")) }) {
+                            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Text("Add check")
+                        }
+                        OutlinedButton(onClick = { rows.clear(); rows.addAll(EvalDefs.DEFAULT_RULES.map { RuleEdit.of(it) }) }) {
+                            Text("Restore defaults")
+                        }
+                    }
+                    TextButton(onClick = {
+                        val rules = collect() ?: return@TextButton
+                        onChangePassword(rules)
+                    }) {
+                        Text("Change password…")
+                    }
+                    HorizontalDivider(Modifier.padding(vertical = 6.dp))
+                    Text("Same thresholds as on a PC", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    Text("Import SSU Viewer's thresholds.json from a PC (in %APPDATA%\\SSU Viewer). It brings the PC's admin password with it.",
+                        fontSize = 12.sp, color = Grey)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton(onClick = onImport) { Text("Import from PC file…") }
+                        TextButton(onClick = onExportFile, enabled = vm.store.state == ThresholdStore.State.OK) { Text("Save a copy…") }
+                    }
+                    HorizontalDivider(Modifier.padding(vertical = 6.dp))
+                    val st = vm.store
+                    val changed = st.updated?.let { u ->
+                        try {
+                            java.time.LocalDateTime.parse(u).format(java.time.format.DateTimeFormatter.ofPattern("MM/dd/yyyy HH:mm:ss")) +
+                                " by ${st.updatedBy ?: "?"}"
+                        } catch (e: Exception) {
+                            "$u by ${st.updatedBy ?: "?"}"
+                        }
+                    } ?: "never"
+                    Text("Stored on this phone. Last changed: $changed.", fontSize = 12.sp, color = Grey)
+                    Text("Forgot the password? Clear SSU Viewer's storage in Android's app settings and set the thresholds up again.",
+                        fontSize = 12.sp, color = Grey, modifier = Modifier.padding(bottom = 24.dp))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RuleCard(r: RuleEdit, onRemove: () -> Unit) {
+    var chanMenu by remember { mutableStateOf(false) }
+    var modeMenu by remember { mutableStateOf(false) }
+    val rc = EvalDefs.RULE_CHANNELS[r.channel]
+    Card(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+        Column(Modifier.padding(10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.weight(1f)) {
+                    OutlinedButton(onClick = { chanMenu = true }, modifier = Modifier.fillMaxWidth()) {
+                        Text(rc?.label ?: r.channel, modifier = Modifier.weight(1f))
+                        Icon(Icons.Default.ArrowDropDown, contentDescription = null)
+                    }
+                    DropdownMenu(expanded = chanMenu, onDismissRequest = { chanMenu = false }) {
+                        for ((typ, c) in EvalDefs.RULE_CHANNELS) {
+                            DropdownMenuItem(text = { Text(c.label) }, onClick = {
+                                chanMenu = false
+                                if (r.channel != typ) {
+                                    r.channel = typ
+                                    r.mode = c.kind
+                                }
+                            })
+                        }
+                    }
+                }
+                IconButton(onClick = onRemove) { Icon(Icons.Default.Delete, contentDescription = "Remove this check", tint = Grey) }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(value = r.threshold, onValueChange = { r.threshold = it }, label = { Text("At or above") },
+                    suffix = { Text(rc?.unit ?: "") }, singleLine = true, modifier = Modifier.weight(1f),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
+                OutlinedTextField(value = r.limit, onValueChange = { r.limit = it },
+                    label = { Text(if (r.mode == "count") "Fails at readings" else "Fails at minutes") },
+                    singleLine = true, modifier = Modifier.weight(1f),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
+            }
+            Box {
+                TextButton(onClick = { modeMenu = true }) {
+                    Text(if (r.mode == "count") "Count readings at or above the level" else "Add up time at or above the level", fontSize = 13.sp)
+                    Icon(Icons.Default.ArrowDropDown, contentDescription = null)
+                }
+                DropdownMenu(expanded = modeMenu, onDismissRequest = { modeMenu = false }) {
+                    DropdownMenuItem(text = { Text("Count readings (fails when readings reach the limit)") },
+                        onClick = { modeMenu = false; r.mode = "count" })
+                    DropdownMenuItem(text = { Text("Add up time (fails when minutes reach the limit)") },
+                        onClick = { modeMenu = false; r.mode = "time" })
+                }
+            }
+        }
+    }
+}

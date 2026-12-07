@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Battery with a trace across it. Adaptive icon: 108dp canvas, art kept inside the 66dp safe zone. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- battery body -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M30,38 L74,38 Q78,38 78,42 L78,66 Q78,70 74,70 L30,70 Q26,70 26,66 L26,42 Q26,38 30,38 Z" />
+    <!-- terminal -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M78,47 L82,47 Q84,47 84,49 L84,59 Q84,61 82,61 L78,61 Z" />
+    <!-- trace -->
+    <path
+        android:strokeColor="#1D5FA8"
+        android:strokeWidth="3.2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:fillColor="#00000000"
+        android:pathData="M31,58 L39,58 L43,47 L49,63 L54,44 L59,58 L64,52 L73,52" />
+</vector>
