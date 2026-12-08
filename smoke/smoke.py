@@ -1,0 +1,681 @@
+#!/usr/bin/env python3
+"""Smoke test for SSU Viewer on an emulator.
+
+Drives the debug build with adb and uiautomator, takes a screenshot after each
+step and saves logs, the PDF report, the thresholds file and hashes of the
+exported CSVs into the output folder.
+
+    python3 smoke.py app-debug.apk fixtures-dir out-dir
+"""
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+import traceback
+import xml.etree.ElementTree as ET
+
+APK, FIX, OUT = sys.argv[1], sys.argv[2], sys.argv[3]
+PKG = "com.ssuviewer.app"
+ACT = PKG + "/.MainActivity"
+AUTH = PKG + ".files"
+os.makedirs(OUT, exist_ok=True)
+LOG = open(os.path.join(OUT, "steps.txt"), "w")
+results = []
+notes = {}
+shot_no = 0
+W, H = 1080, 2400
+MODEL = ""
+
+
+def log(*a):
+    s = " ".join(str(x) for x in a)
+    print(s, flush=True)
+    LOG.write(s + "\n")
+    LOG.flush()
+
+
+def adb(*args, timeout=120, check=True, binary=False):
+    r = subprocess.run(["adb", *args], capture_output=True, timeout=timeout)
+    if check and r.returncode != 0:
+        raise RuntimeError("adb %s failed: %s" % (" ".join(args)[:200], r.stderr.decode(errors="replace")[:400]))
+    return r.stdout if binary else r.stdout.decode(errors="replace")
+
+
+def sh(cmd, **kw):
+    return adb("shell", cmd, **kw)
+
+
+def shot(name):
+    global shot_no
+    shot_no += 1
+    fn = "%02d_%s.png" % (shot_no, name)
+    data = adb("exec-out", "screencap", "-p", binary=True)
+    with open(os.path.join(OUT, fn), "wb") as f:
+        f.write(data)
+    log("  screenshot", fn)
+
+
+def dump():
+    last = ""
+    for _ in range(6):
+        r = subprocess.run(["adb", "exec-out", "uiautomator", "dump", "/dev/tty"], capture_output=True, timeout=60)
+        out = r.stdout.decode(errors="replace")
+        i0, i1 = out.find("<?xml"), out.rfind("</hierarchy>")
+        if i0 >= 0 and i1 > 0:
+            return ET.fromstring(out[i0:i1 + len("</hierarchy>")])
+        last = out + r.stderr.decode(errors="replace")
+        time.sleep(1)
+    raise RuntimeError("uiautomator dump failed: " + last[:300])
+
+
+def nodes():
+    out = []
+    for n in dump().iter("node"):
+        m = re.match(r"\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]", n.get("bounds", ""))
+        if not m:
+            continue
+        x0, y0, x1, y1 = map(int, m.groups())
+        out.append(dict(text=n.get("text", ""), desc=n.get("content-desc", ""), cls=n.get("class", ""),
+                        pkg=n.get("package", ""), enabled=n.get("enabled") == "true",
+                        x0=x0, y0=y0, x1=x1, y1=y1))
+    return out
+
+
+def matches(n, label, exact):
+    for v in (n["text"], n["desc"]):
+        v = (v or "").strip().lower()
+        if v and ((exact and v == label.lower()) or (not exact and label.lower() in v)):
+            return True
+    return False
+
+
+def find(label, exact=True, ns=None):
+    ns = nodes() if ns is None else ns
+    for n in ns:
+        if matches(n, label, exact) and n["x1"] > n["x0"] and n["y1"] > n["y0"]:
+            return n
+    return None
+
+
+def texts(ns=None):
+    ns = nodes() if ns is None else ns
+    return [n["text"] or n["desc"] for n in ns if (n["text"] or n["desc"])]
+
+
+def wait_until(pred, timeout=30, what="condition"):
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        try:
+            ns = nodes()
+            r = pred(ns)
+            if r:
+                return r
+        except Exception as e:
+            log("  (dump error)", e)
+        time.sleep(1)
+    try:
+        log("  on screen:", texts()[:60])
+    except Exception:
+        pass
+    raise RuntimeError("timed out waiting for " + what)
+
+
+def wait_for(label, timeout=30, exact=True):
+    return wait_until(lambda ns: find(label, exact, ns), timeout, repr(label))
+
+
+def center(n):
+    return (n["x0"] + n["x1"]) // 2, (n["y0"] + n["y1"]) // 2
+
+
+def tap_xy(x, y, pause=1.0):
+    sh("input tap %d %d" % (x, y))
+    time.sleep(pause)
+
+
+def tap(label, timeout=20, exact=True, pause=1.2):
+    n = wait_for(label, timeout, exact)
+    x, y = center(n)
+    log("  tap %r at %d,%d" % (label, x, y))
+    tap_xy(x, y, pause)
+    return n
+
+
+def back(pause=1.2):
+    sh("input keyevent 4")
+    time.sleep(pause)
+
+
+def type_text(s):
+    sh("input text '%s'" % s)
+    time.sleep(0.6)
+
+
+def hide_keyboard():
+    if "mInputShown=true" in sh("dumpsys input_method", check=False):
+        back(1)
+
+
+def swipe_up():
+    sh("input swipe %d %d %d %d 500" % (W // 2, int(H * 0.8), W // 2, int(H * 0.35)))
+    time.sleep(1.2)
+
+
+def open_results():
+    ns = nodes()
+    if find("Post Run Evaluation", True, ns) or find("Select run again", True, ns) or find("Share PDF", True, ns):
+        return
+    tap("Details")
+    wait_for("Post Run Evaluation", 15)
+    time.sleep(1)
+
+
+def results_tap(label, pause=1.5):
+    open_results()
+    for _ in range(4):
+        n = find(label)
+        if n:
+            log("  tap %r at %d,%d" % ((label,) + center(n)))
+            tap_xy(*center(n), pause=pause)
+            return
+        swipe_up()
+    raise RuntimeError("couldn't find %r in the results" % label)
+
+
+def alive():
+    return sh("pidof " + PKG, check=False).strip() != ""
+
+
+def view(uri_name, mime):
+    out = sh("am start -W -a android.intent.action.VIEW -d content://%s/reports/%s -t %s -n %s" % (AUTH, uri_name, mime, ACT))
+    log("  " + " | ".join(l.strip() for l in out.splitlines() if l.strip())[:300])
+
+
+def snack(ns=None):
+    """Text of the snackbar, if one is showing."""
+    for t in texts(ns):
+        if t.startswith(("Added", "Skipped", "Couldn't", "No .ssu", "Thresholds saved", "That password", "Saved", "Wrote")):
+            return t
+    return None
+
+
+def plot_area(ns):
+    """(x0, y0, x1, y1) of the plots: below the hint line, above the verdict bar."""
+    hint = None
+    for n in ns:
+        t = n["text"]
+        if t and (t.startswith(("Pinch to zoom", "Tap the START", "Now tap the END", "Drag the shaded")) or "·" in t and ":" in t):
+            if n["y0"] > 150:
+                hint = n
+                break
+    top = hint["y1"] + 10 if hint else int(H * 0.2)
+    bottom = H - 140
+    d = find("Details", True, ns)
+    if d:
+        bottom = d["y0"] - 40
+    return 0, top, W, bottom
+
+
+def viewer_ready(ns):
+    n = find("Select run", True, ns)
+    busy = any((x["text"] or "").startswith("Reading ") for x in ns)
+    return n is not None and n["enabled"] and not busy
+
+
+def picker(ns):
+    return any("documentsui" in n["pkg"] for n in ns)
+
+
+def picker_go(path):
+    """In the system file picker, go to the phone's storage and then down the given folders."""
+    wait_until(picker, 25, "the file picker")
+    time.sleep(2)
+    ns = nodes()
+    log("  picker shows:", texts(ns)[:40])
+    dr = find("Show roots", True, ns)
+    if dr:
+        tap_xy(*center(dr), pause=1.5)
+        ns = nodes()
+        log("  roots:", texts(ns)[:40])
+    root = None
+    for label in [MODEL, "Internal storage", "gphone", "sdk_"]:
+        if label:
+            root = find(label, label != MODEL, ns) or find(label, False, ns)
+            if root:
+                break
+    if root is None:
+        raise RuntimeError("couldn't find the phone's storage in the picker")
+    tap_xy(*center(root), pause=2)
+    for p in path:
+        tap(p, timeout=15, pause=2)
+
+
+STEPS = []
+
+
+def step(name):
+    def deco(f):
+        STEPS.append((name, f))
+        return f
+    return deco
+
+
+# ---------------------------------------------------------------------------
+
+@step("install and set up")
+def s_setup():
+    global W, H, MODEL
+    adb("wait-for-device")
+    m = re.search(r"(\d+)x(\d+)", sh("wm size"))
+    if m:
+        W, H = int(m.group(1)), int(m.group(2))
+    MODEL = sh("getprop ro.product.model").strip()
+    notes["device"] = dict(model=MODEL, release=sh("getprop ro.build.version.release").strip(),
+                           sdk=sh("getprop ro.build.version.sdk").strip(),
+                           heapsize=sh("getprop dalvik.vm.heapsize").strip(),
+                           heapgrowthlimit=sh("getprop dalvik.vm.heapgrowthlimit").strip(), screen="%dx%d" % (W, H))
+    log("  device", notes["device"])
+    adb("install", "-r", APK, timeout=300)
+    adb("logcat", "-c", check=False)
+    sh("run-as %s mkdir -p cache/reports" % PKG)
+    for f in ["test-a.ssu", "test-big.ssu", "test-tool.zip"]:
+        adb("push", os.path.join(FIX, f), "/data/local/tmp/" + f)
+        sh("cat /data/local/tmp/%s | run-as %s sh -c 'cat > cache/reports/%s'" % (f, PKG, f))
+    log("  app cache:", sh("run-as %s ls -la cache/reports" % PKG).strip().replace("\n", " | "))
+    adb("push", os.path.join(FIX, "test-a.ssu"), "/sdcard/Download/picked-from-phone.ssu")
+    sh("mkdir -p /sdcard/Documents/SSUTest")
+    q = {}
+    for label, intent in [
+        ("VIEW zip", "-a android.intent.action.VIEW -d content://x/y.zip -t application/zip"),
+        ("VIEW x-zip-compressed", "-a android.intent.action.VIEW -d content://x/y.zip -t application/x-zip-compressed"),
+        ("VIEW octet-stream", "-a android.intent.action.VIEW -d content://x/y.ssu -t application/octet-stream"),
+        ("VIEW text/xml", "-a android.intent.action.VIEW -d content://x/y.ssu -t text/xml"),
+        ("SEND zip", "-a android.intent.action.SEND -t application/zip"),
+        ("SEND_MULTIPLE any", "-a android.intent.action.SEND_MULTIPLE -t application/octet-stream"),
+    ]:
+        out = sh("cmd package query-activities --brief " + intent, check=False)
+        q[label] = PKG in out
+    notes["intent_filters"] = q
+    log("  intent filters:", q)
+    if not all(q.values()):
+        raise RuntimeError("the app doesn't show up for some intents: %s" % q)
+
+
+@step("first launch")
+def s_launch():
+    sh("am start -W -n " + ACT)
+    wait_for("Open battery snapshots", 30)
+    shot("files_empty")
+
+
+@step("add a file with the file picker")
+def s_picker():
+    tap("Add files")
+    picker_go(["Download"])
+    shot("picker_download")
+    tap("picked-from-phone.ssu", 15, pause=2)
+    ns = nodes()
+    if picker(ns) and find("Select", True, ns):
+        tap("Select", pause=2)
+    wait_until(lambda ns: not picker(ns) and find("picked-from-phone.ssu", True, ns), 30, "the picked file in the list")
+    ns = nodes()
+    notes["picker_message"] = snack(ns)
+    shot("files_after_picker")
+
+
+@step("open a .ssu file from another app")
+def s_view_ssu():
+    view("test-a.ssu", "application/octet-stream")
+    wait_for("test-a.ssu", 30)
+    time.sleep(1.5)
+    ns = nodes()
+    notes["view_message"] = snack(ns)
+    log("  message:", notes["view_message"])
+    shot("files_after_view")
+
+
+@step("open the file and show the plots")
+def s_open():
+    tap("test-a.ssu")
+    wait_until(viewer_ready, 90, "the plots to load")
+    time.sleep(2)
+    shot("viewer")
+
+
+@step("tap, long-press and pan the plots")
+def s_gestures():
+    ns = nodes()
+    x0, y0, x1, y1 = plot_area(ns)
+    y = y0 + 140
+    tap_xy(W // 2, y, pause=1.5)
+    ns = nodes()
+    notes["cursor_text"] = next((t for t in texts(ns) if "·" in t and ":" in t), None)
+    log("  cursor:", notes["cursor_text"])
+    shot("cursor")
+    sh("input swipe %d %d %d %d 900" % (int(W * 0.4), y, int(W * 0.4), y))
+    time.sleep(1)
+    sh("input swipe %d %d %d %d 400" % (int(W * 0.7), y + 200, int(W * 0.3), y + 200))
+    time.sleep(1.5)
+    shot("panned")
+    tap("More")
+    tap("Fit all")
+    shot("fit_all")
+
+
+@step("sessions list")
+def s_sessions():
+    tap("Show: Whole log")
+    time.sleep(1)
+    shot("sessions_menu")
+    s1 = wait_for("Session 1", 10, exact=False)
+    tap_xy(*center(s1), pause=2)
+    shot("session_1")
+    tap("More")
+    tap("Fit all")
+
+
+@step("channels dialog")
+def s_channels():
+    tap("More")
+    tap("Channels…")
+    shot("channels")
+    tap("Done")
+
+
+@step("file info")
+def s_info():
+    tap("File info")
+    shot("file_info")
+    tap("Close")
+
+
+@step("select a run")
+def s_run():
+    tap("Select run")
+    wait_for("Tap the START of the run on any plot.", 10)
+    ns = nodes()
+    x0, y0, x1, y1 = plot_area(ns)
+    tap_xy(int(W * 0.30), y0 + 140, pause=1.5)
+    wait_for("Now tap the END of the run.", 10)
+    shot("pick_end")
+    tap_xy(int(W * 0.80), y0 + 140, pause=2)
+    wait_for("Post Run Evaluation", 20)
+    time.sleep(1.5)
+    shot("results")
+    sh("input swipe %d %d %d %d 500" % (W // 2, int(H * 0.8), W // 2, int(H * 0.3)))
+    time.sleep(1.5)
+    shot("results_scrolled")
+
+
+@step("share the PDF report")
+def s_share_pdf():
+    results_tap("Share PDF", pause=3)
+    shot("share_sheet")
+    back(1.5)
+    files = sh("run-as %s ls cache/reports" % PKG).split()
+    pdfs = [f for f in files if f.lower().endswith(".pdf")]
+    log("  reports:", pdfs)
+    if not pdfs:
+        raise RuntimeError("no PDF was written")
+    data = adb("exec-out", "run-as", PKG, "cat", "cache/reports/" + pdfs[0], binary=True)
+    with open(os.path.join(OUT, "report_no_thresholds.pdf"), "wb") as f:
+        f.write(data)
+    notes["pdf"] = dict(name=pdfs[0], size=len(data), starts=data[:8].decode(errors="replace"))
+    if not data.startswith(b"%PDF"):
+        raise RuntimeError("the report isn't a PDF")
+
+
+@step("set up thresholds with a new password")
+def s_thresholds():
+    results_tap("Thresholds…")
+    wait_for("Create admin password", 10)
+    shot("create_password")
+    edits = [n for n in nodes() if n["cls"] == "android.widget.EditText"]
+    if len(edits) < 2:
+        raise RuntimeError("expected two password boxes, found %d" % len(edits))
+    tap_xy(*center(edits[0]), pause=0.8)
+    type_text("test1234")
+    edits = [n for n in nodes() if n["cls"] == "android.widget.EditText"]
+    tap_xy(*center(edits[1]), pause=0.8)
+    type_text("test1234")
+    hide_keyboard()
+    if not find("Create admin password"):
+        raise RuntimeError("the back key closed the dialog")
+    tap("OK")
+    wait_for("Post-run thresholds", 10)
+    time.sleep(1)
+    shot("thresholds_editor")
+    tap("Save", pause=1)
+    wait_until(lambda ns: not find("Post-run thresholds", True, ns), 60, "the thresholds to save")
+    time.sleep(1)
+    ns = nodes()
+    notes["thresholds_message"] = snack(ns)
+    shot("after_thresholds_saved")
+    data = adb("exec-out", "run-as", PKG, "cat", "files/thresholds.json", binary=True)
+    with open(os.path.join(OUT, "thresholds.json"), "wb") as f:
+        f.write(data)
+
+
+@step("results with thresholds")
+def s_results2():
+    open_results()
+    time.sleep(1)
+    shot("results_with_thresholds")
+    swipe_up()
+    shot("results_with_thresholds_scrolled")
+    results_tap("Share PDF", pause=3)
+    back(1.5)
+    files = sh("run-as %s ls -t cache/reports" % PKG).split()
+    pdfs = [f for f in files if f.lower().endswith(".pdf")]
+    data = adb("exec-out", "run-as", PKG, "cat", "cache/reports/" + pdfs[0], binary=True)
+    with open(os.path.join(OUT, "report_with_thresholds.pdf"), "wb") as f:
+        f.write(data)
+    back(1.5)    # close the results
+    if find("Post Run Evaluation"):
+        back(1.5)
+
+
+@step("drag the run's edge")
+def s_drag_edge():
+    ns = nodes()
+    x0, y0, x1, y1 = plot_area(ns)
+    y = y0 + 140
+    shot("before_edge_drag")
+    sh("input swipe %d %d %d %d 700" % (int(W * 0.80), y, int(W * 0.65), y))
+    time.sleep(2)
+    shot("after_edge_drag")
+    if find("Post Run Evaluation"):
+        notes["edge_drag_opened_results"] = True
+        back()
+
+
+@step("wrong password, then the right one")
+def s_password():
+    tap("More")
+    tap("Thresholds…")
+    wait_for("Thresholds are locked", 10)
+    e = [n for n in nodes() if n["cls"] == "android.widget.EditText"][0]
+    tap_xy(*center(e), pause=0.8)
+    type_text("wrong")
+    hide_keyboard()
+    tap("OK", pause=4)
+    wait_for("Try again (attempt 2 of 3).", 20)
+    shot("wrong_password")
+    e = [n for n in nodes() if n["cls"] == "android.widget.EditText"][0]
+    tap_xy(*center(e), pause=0.8)
+    type_text("test1234")
+    hide_keyboard()
+    tap("OK", pause=4)
+    wait_for("Post-run thresholds", 20)
+    shot("editor_after_password")
+    tap("Cancel")
+
+
+@step("rotate the phone")
+def s_rotate():
+    sh("settings put system accelerometer_rotation 0")
+    sh("settings put system user_rotation 1")
+    time.sleep(3)
+    shot("landscape")
+    sh("settings put system user_rotation 0")
+    time.sleep(3)
+    wait_until(viewer_ready, 30, "the viewer after rotating")
+    shot("portrait_again")
+
+
+@step("export this file to a folder")
+def s_export():
+    tap("More")
+    tap("Export this file…")
+    wait_for("Export CSV files", 10)
+    tap("UTC")
+    shot("export_dialog")
+    tap("Export", pause=2)
+    picker_go(["Documents", "SSUTest"])
+    shot("folder_picker")
+    tap("Use this folder", pause=2)
+    tap("Allow", pause=2)
+    seen = []
+
+    def done(ns):
+        t = texts(ns)
+        if any(x.startswith("Exporting") for x in t) and not seen:
+            seen.append(1)
+        return next((x for x in t if x.startswith("Wrote ") or x.startswith("Export cancelled")), None)
+
+    msg = wait_until(done, 300, "the export to finish")
+    notes["export_message"] = msg
+    log("  export:", msg)
+    shot("export_done")
+    tap("Close")
+    listing = sh("ls -l /sdcard/Documents/SSUTest")
+    log("  folder:", listing.replace("\n", " | "))
+    hashes = {}
+    for name in sh("ls /sdcard/Documents/SSUTest").split():
+        data = adb("exec-out", "cat", "/sdcard/Documents/SSUTest/" + name, binary=True, timeout=300)
+        hashes[name] = dict(size=len(data), sha256=hashlib.sha256(data).hexdigest())
+        with open(os.path.join(OUT, "head_" + name + ".txt"), "wb") as f:
+            f.write(b"\n".join(data.split(b"\n")[:40]))
+    notes["export_files"] = hashes
+
+
+@step("back to the list")
+def s_back():
+    tap("Back")
+    wait_for("Add files", 10)
+    shot("files_list")
+
+
+@step("open a zip of a tool download")
+def s_zip():
+    view("test-tool.zip", "application/zip")
+    wait_for("battery-1.ssu", 30)
+    time.sleep(1)
+    ns = nodes()
+    notes["zip_message"] = snack(ns)
+    log("  message:", notes["zip_message"])
+    shot("after_zip")
+    names = [t for t in texts(ns) if t.lower().endswith(".ssu")]
+    notes["list_after_zip"] = names
+
+
+@step("share a file to the app")
+def s_send():
+    out = sh("am start -W -a android.intent.action.SEND -t application/octet-stream "
+             "--eu android.intent.extra.STREAM content://%s/reports/test-big.ssu -n %s" % (AUTH, ACT))
+    log("  " + " | ".join(l.strip() for l in out.splitlines() if l.strip())[:300])
+    wait_for("test-big.ssu", 30)
+    time.sleep(1)
+    notes["send_message"] = snack()
+    shot("after_send")
+
+
+@step("open the biggest file")
+def s_big():
+    tap("test-big.ssu")
+    wait_until(viewer_ready, 180, "the big file to load")
+    time.sleep(2)
+    shot("big_viewer")
+    mem = sh("dumpsys meminfo " + PKG)
+    with open(os.path.join(OUT, "meminfo_big.txt"), "w") as f:
+        f.write(mem)
+    m = re.search(r"TOTAL PSS:\s+(\d+)", mem) or re.search(r"TOTAL\s+(\d+)", mem)
+    notes["big_total_pss_kb"] = int(m.group(1)) if m else None
+    tap("Select run")
+    ns = nodes()
+    x0, y0, x1, y1 = plot_area(ns)
+    tap_xy(int(W * 0.15), y0 + 140, pause=1.5)
+    tap_xy(int(W * 0.9), y0 + 140, pause=2)
+    wait_for("Post Run Evaluation", 60)
+    time.sleep(1)
+    shot("big_results")
+    back()
+    tap("Back")
+
+
+@step("remove a file and check them all")
+def s_list_ops():
+    wait_for("Add files", 10)
+    tap("More")
+    tap("Check all")
+    shot("all_checked")
+    tap("More")
+    tap("Uncheck all")
+    ns = nodes()
+    rm = [n for n in ns if n["desc"] == "Remove"]
+    if not rm:
+        raise RuntimeError("no Remove buttons")
+    tap_xy(*center(rm[0]), pause=1.5)
+    shot("after_remove")
+
+
+@step("restart the app")
+def s_restart():
+    sh("am force-stop " + PKG)
+    time.sleep(1)
+    sh("am start -W -n " + ACT)
+    wait_for("battery-1.ssu", 30)
+    time.sleep(2)
+    notes["list_after_restart"] = [t for t in texts() if t.lower().endswith(".ssu")]
+    shot("after_restart")
+
+
+def main():
+    for name, f in STEPS:
+        log("== " + name)
+        t0 = time.time()
+        ok, err = True, ""
+        try:
+            if name != "install and set up" and not alive() and name != "first launch":
+                log("  app wasn't running; starting it")
+                sh("am start -W -n " + ACT)
+                time.sleep(3)
+            f()
+        except Exception as e:
+            ok, err = False, "%s: %s" % (type(e).__name__, e)
+            log("  FAILED:", err)
+            log(traceback.format_exc())
+            try:
+                shot("FAILED_" + re.sub(r"\W+", "_", name)[:30])
+            except Exception:
+                pass
+        running = alive()
+        results.append(dict(step=name, ok=ok, error=err, seconds=round(time.time() - t0, 1), app_running=running))
+        if not running:
+            log("  !! the app isn't running after this step")
+    with open(os.path.join(OUT, "logcat.txt"), "w") as f:
+        f.write(adb("logcat", "-d", "-v", "threadtime", check=False, timeout=120))
+    crash = adb("logcat", "-d", "-b", "crash", check=False)
+    with open(os.path.join(OUT, "crash.txt"), "w") as f:
+        f.write(crash)
+    notes["crash_buffer_lines"] = len([l for l in crash.splitlines() if l.strip()])
+    with open(os.path.join(OUT, "summary.json"), "w") as f:
+        json.dump(dict(steps=results, notes=notes), f, indent=2)
+    log(json.dumps(dict(steps=results, notes=notes), indent=2))
+
+
+if __name__ == "__main__":
+    main()
