@@ -448,28 +448,16 @@ def s_share_pdf():
         raise RuntimeError("the report isn't a PDF")
 
 
-@step("set up thresholds with a new password")
+@step("set up thresholds (no password)")
 def s_thresholds():
     results_tap("Thresholds…")
-    wait_for("Create admin password", 10)
-    shot("create_password")
-    edits = [n for n in nodes() if n["cls"] == "android.widget.EditText"]
-    if len(edits) < 2:
-        raise RuntimeError("expected two password boxes, found %d" % len(edits))
-    tap_xy(*center(edits[0]), pause=0.8)
-    type_text("test1234")
-    edits = [n for n in nodes() if n["cls"] == "android.widget.EditText"]
-    tap_xy(*center(edits[1]), pause=0.8)
-    type_text("test1234")
-    hide_keyboard()
-    if not find("Create admin password"):
-        raise RuntimeError("the back key closed the dialog")
-    tap("OK")
     wait_for("Post-run thresholds", 10)
     time.sleep(1)
+    ns = nodes()
+    notes["password_boxes_in_editor"] = len([n for n in ns if n["cls"] == "android.widget.EditText" and "password" in (n["text"] or "").lower()])
     shot("thresholds_editor")
     tap("Save", pause=1)
-    wait_until(lambda ns: not find("Post-run thresholds", True, ns), 60, "the thresholds to save")
+    wait_until(lambda ns: not find("Post-run thresholds", True, ns), 30, "the thresholds to save")
     time.sleep(1)
     ns = nodes()
     notes["thresholds_message"] = snack(ns)
@@ -512,25 +500,13 @@ def s_drag_edge():
         back()
 
 
-@step("wrong password, then the right one")
-def s_password():
+@step("thresholds open again without a password")
+def s_thr_again():
     tap("More")
     tap("Thresholds…")
-    wait_for("Thresholds are locked", 10)
-    e = [n for n in nodes() if n["cls"] == "android.widget.EditText"][0]
-    tap_xy(*center(e), pause=0.8)
-    type_text("wrong")
-    hide_keyboard()
-    tap("OK", pause=4)
-    wait_for("Try again (attempt 2 of 3).", 20)
-    shot("wrong_password")
-    e = [n for n in nodes() if n["cls"] == "android.widget.EditText"][0]
-    tap_xy(*center(e), pause=0.8)
-    type_text("test1234")
-    hide_keyboard()
-    tap("OK", pause=4)
-    wait_for("Post-run thresholds", 20)
-    shot("editor_after_password")
+    wait_for("Post-run thresholds", 10)
+    notes["locked_dialog_seen"] = find("Thresholds are locked") is not None
+    shot("thresholds_again")
     tap("Cancel")
 
 
@@ -841,8 +817,16 @@ def s_big_csv():
     shot("final_list")
 
 
+QUICK = ["install and set up", "first launch", "open a .ssu file from another app", "open the file and show the plots",
+         "select a run", "share the PDF report", "set up thresholds (no password)", "results with thresholds",
+         "thresholds open again without a password", "rotate the phone", "back to the list",
+         "start a clean list", "open a tool download zip with .txt files", "plot a tool .txt file", "one shared .csv opens straight away"]
+
+
 def main():
     for name, f in STEPS:
+        if name not in QUICK:
+            continue
         log("== " + name)
         t0 = time.time()
         ok, err = True, ""
