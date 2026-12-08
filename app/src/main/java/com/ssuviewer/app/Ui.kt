@@ -10,6 +10,8 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -81,6 +83,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -96,6 +99,7 @@ import com.ssuviewer.core.EvalDefs
 import com.ssuviewer.core.Rule
 import com.ssuviewer.core.ThresholdStore
 import com.ssuviewer.core.Verdicts
+import com.ssuviewer.core.XKind
 import kotlinx.coroutines.launch
 import java.io.File
 
@@ -127,11 +131,13 @@ fun SsuApp(vm: AppViewModel) {
         var pendingExport by remember { mutableStateOf<ExportOptions?>(null) }
         var thr by remember { mutableStateOf<Thr>(Thr.None) }
 
-        LaunchedEffect(vm.message) {
-            val m = vm.message
-            if (m != null) {
-                vm.message = null
-                snackbar.showSnackbar(m, duration = SnackbarDuration.Long, withDismissAction = true)
+        // Clearing the message only after the bar has gone: clearing it first would cancel this effect
+        // (its key changes) and the bar would never show.
+        val msg = vm.messageEvent
+        LaunchedEffect(msg) {
+            if (msg != null) {
+                snackbar.showSnackbar(msg.text, duration = SnackbarDuration.Long, withDismissAction = true)
+                vm.messageShown(msg)
             }
         }
 
@@ -213,7 +219,9 @@ fun SsuApp(vm: AppViewModel) {
             if (vm.pickStage > 0) vm.cancelPick() else vm.closeFile()
         }
 
-        if (inViewer) {
+        if (inViewer && vm.currentEntry()?.isTable == true) {
+            TableViewerScreen(vm, snackbar)
+        } else if (inViewer) {
             ViewerScreen(vm, snackbar,
                 onExport = { showExport = "selected" },
                 onThresholds = { openThresholds() },
@@ -223,7 +231,7 @@ fun SsuApp(vm: AppViewModel) {
             FilesScreen(vm, snackbar,
                 onAddFiles = { addFiles.launch(arrayOf("*/*")) },
                 onAddFolder = { addFolder.launch(null) },
-                onExport = { showExport = if (vm.entries.any { it.checked }) "checked" else "all" },
+                onExport = { showExport = if (vm.entries.any { it.checked && !it.isTable }) "checked" else "all" },
                 onThresholds = { openThresholds() })
         }
 
@@ -280,6 +288,15 @@ fun SsuApp(vm: AppViewModel) {
                         shareUris(ctx, o.written.map { it.first }, "text/csv", "Share the CSV files")
                     }) { Text("Share") }
                 },
+            )
+        }
+
+        vm.notice?.let { (title, text) ->
+            AlertDialog(
+                onDismissRequest = { vm.notice = null },
+                title = { Text(title) },
+                text = { Text(text, modifier = Modifier.verticalScroll(rememberScrollState())) },
+                confirmButton = { TextButton(onClick = { vm.notice = null }) { Text("OK") } },
             )
         }
 
@@ -360,13 +377,14 @@ private fun FilesScreen(vm: AppViewModel, snackbar: SnackbarHostState, onAddFile
     var menu by remember { mutableStateOf(false) }
     var confirmRemoveAll by remember { mutableStateOf(false) }
     val entries = vm.entries
-    val nChecked = entries.count { it.checked }
+    val nChecked = entries.count { it.checked && !it.isTable }
+    val anySsu = entries.any { !it.isTable }
     Scaffold(
         topBar = {
             TopAppBar(
                 title = { Text(APP_NAME) },
                 actions = {
-                    TextButton(onClick = onExport, enabled = entries.isNotEmpty()) {
+                    TextButton(onClick = onExport, enabled = anySsu) {
                         Text(if (nChecked > 0) "Export ($nChecked)" else "Export")
                     }
                     Box {
@@ -400,7 +418,7 @@ private fun FilesScreen(vm: AppViewModel, snackbar: SnackbarHostState, onAddFile
             ) {
                 Text("Open battery snapshots", fontSize = 22.sp, color = Color(0xFF3C4043), textAlign = TextAlign.Center)
                 Spacer(Modifier.height(8.dp))
-                Text("Add .ssu files, or zips of tool downloads, from your phone, Google Drive, email or WhatsApp. You can also share them to SSU Viewer from another app.",
+                Text("Add .ssu battery files, .txt and .csv files, or zips of tool downloads, from your phone, Google Drive, email or WhatsApp. You can also share them to SSU Viewer from another app.",
                     color = Color(0xFF80868B), textAlign = TextAlign.Center)
                 Spacer(Modifier.height(20.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -435,14 +453,20 @@ private fun FileRow(vm: AppViewModel, e: Entry) {
         Checkbox(checked = e.checked, onCheckedChange = { vm.toggleChecked(e.id) })
         Column(Modifier.weight(1f)) {
             Text(e.name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            val line2 = listOfNotNull(
-                h?.serial?.takeIf { it.isNotEmpty() }?.let { "Serial $it" },
-                h?.memo?.takeIf { it.isNotEmpty() },
-                h?.job?.takeIf { it.isNotEmpty() }?.let { "Job $it" },
-            ).joinToString("  ·  ")
-            if (line2.isNotEmpty()) Text(line2, fontSize = 13.sp, color = Color(0xFF3C4043), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            val snap = h?.snapshotEpoch
-            if (snap != null) Text("Downloaded ${fmtTime(snap, vm.utc, false)}", fontSize = 12.sp, color = Grey)
+            if (e.isTable) {
+                val info = e.info ?: e.error
+                if (info != null) Text(info, fontSize = 13.sp, color = Color(0xFF3C4043), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            } else {
+                val line2 = listOfNotNull(
+                    h?.serial?.takeIf { it.isNotEmpty() }?.let { "Serial $it" },
+                    h?.memo?.takeIf { it.isNotEmpty() },
+                    h?.job?.takeIf { it.isNotEmpty() }?.let { "Job $it" },
+                ).joinToString("  ·  ")
+                if (line2.isNotEmpty()) Text(line2, fontSize = 13.sp, color = Color(0xFF3C4043), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                val snap = h?.snapshotEpoch
+                if (snap != null) Text("Downloaded ${fmtTime(snap, vm.utc, false)}", fontSize = 12.sp, color = Grey)
+            }
+            e.source?.let { Text(it, fontSize = 12.sp, color = Grey, maxLines = 1, overflow = TextOverflow.Ellipsis) }
         }
         val status = e.status
         if (status.isNotEmpty()) {
@@ -689,6 +713,208 @@ private fun ChannelsDialog(vm: AppViewModel, v: ViewData, onDismiss: () -> Unit)
 }
 
 // ---------------------------------------------------------------------------
+// Table viewer (.txt and .csv files)
+// ---------------------------------------------------------------------------
+
+@Composable
+private fun TableViewerScreen(vm: AppViewModel, snackbar: SnackbarHostState) {
+    val e = vm.currentEntry()
+    val tv = vm.tableView
+    var menu by remember { mutableStateOf(false) }
+    var showInfo by remember { mutableStateOf(false) }
+    var showChannels by remember { mutableStateOf(false) }
+    var cursorText by remember { mutableStateOf("") }
+    LaunchedEffect(tv) { cursorText = "" }
+    val plot = remember { arrayOfNulls<PlotView>(1) }
+    val textMode = vm.tableMode == "text" && vm.tableText != null
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                navigationIcon = {
+                    IconButton(onClick = { vm.closeFile() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
+                },
+                title = {
+                    Column {
+                        Text(e?.name ?: "", maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 18.sp)
+                        Text(e?.source ?: e?.info ?: "", maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 12.sp, color = Grey)
+                    }
+                },
+                actions = {
+                    IconButton(onClick = { showInfo = true }) { Icon(Icons.Default.Info, contentDescription = "File info") }
+                    Box {
+                        IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, contentDescription = "More") }
+                        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                            val canPlot = tv != null && tv.series.isNotEmpty()
+                            if (!textMode) {
+                                DropdownMenuItem(text = { Text("Columns…") }, onClick = { menu = false; showChannels = true }, enabled = canPlot)
+                                DropdownMenuItem(text = { Text("Fit all") }, onClick = { menu = false; plot[0]?.fitAll() }, enabled = canPlot)
+                                if (tv != null && tv.plot.outside > 0) {
+                                    DropdownMenuItem(text = { Text("Show all dates") }, onClick = { menu = false; plot[0]?.showEverything() })
+                                }
+                                if (tv != null && tv.meta.hasTimes) {
+                                    DropdownMenuItem(
+                                        text = { Text(if (tv.rowNumbers) "Plot against the dates" else "Plot against row numbers") },
+                                        onClick = { menu = false; vm.setTableRowNumbers(!tv.rowNumbers) })
+                                }
+                                HorizontalDivider()
+                                DropdownMenuItem(text = { Text("Show as text") }, onClick = { menu = false; vm.setTableMode("text") }, enabled = tv != null)
+                            } else {
+                                DropdownMenuItem(text = { Text("Show as plots") }, onClick = { menu = false; vm.setTableMode("plot") }, enabled = canPlot)
+                            }
+                        }
+                    }
+                },
+            )
+        },
+        snackbarHost = { SnackbarHost(snackbar) },
+    ) { pad ->
+        Column(Modifier.padding(pad).fillMaxSize()) {
+            when {
+                vm.loading != null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        CircularProgressIndicator()
+                        Spacer(Modifier.height(12.dp))
+                        Text(vm.loading ?: "", color = Grey)
+                    }
+                }
+                vm.loadError != null -> Text(vm.loadError ?: "", color = Red, modifier = Modifier.padding(24.dp))
+                tv == null -> {}
+                textMode -> TextTable(vm.tableText!!)
+                tv.series.isEmpty() -> Text("Nothing in this file to plot.", color = Grey, modifier = Modifier.padding(24.dp))
+                else -> {
+                    val hint = when {
+                        cursorText.isNotEmpty() -> cursorText
+                        tv.plot.outside > 0 && !tv.rowNumbers -> "${String.format(java.util.Locale.US, "%,d", tv.plot.outside)} rows have dates far from the rest · ⋮ › Show all dates"
+                        else -> "Pinch to zoom · drag to pan · tap to read values · double-tap to fit"
+                    }
+                    Text(hint, fontSize = 13.sp, fontWeight = if (cursorText.isNotEmpty()) FontWeight.SemiBold else FontWeight.Normal,
+                        color = Color(0xFF202124), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp))
+                    val visible = vm.tableVisible
+                    if (visible.isEmpty()) {
+                        Text("No columns are switched on. Tap ⋮ › Columns… to pick some.", color = Grey, modifier = Modifier.padding(24.dp))
+                    } else {
+                        AndroidView(
+                            modifier = Modifier.fillMaxSize(),
+                            factory = { c ->
+                                PlotView(c).also { pv ->
+                                    plot[0] = pv
+                                    pv.onCursor = { s -> cursorText = s }
+                                }
+                            },
+                            update = { pv ->
+                                pv.setData(tv)
+                                pv.state.visible = visible.toList()
+                                pv.state.utc = true
+                                pv.state.rules = emptyList()
+                                pv.refresh()
+                                if (pv.state.cursorMs != null) cursorText = pv.cursorText()
+                            },
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (showInfo) TableInfoDialog(vm, onDismiss = { showInfo = false })
+    if (showChannels && tv != null) TableColumnsDialog(vm, tv, onDismiss = { showChannels = false })
+}
+
+@Composable
+private fun TextTable(t: com.ssuviewer.core.TextView) {
+    val longest = remember(t) { t.lines.maxOfOrNull { it.length } ?: 0 }
+    Column(Modifier.fillMaxSize()) {
+        if (t.truncated) {
+            Text("Showing the first ${String.format(java.util.Locale.US, "%,d", t.lines.size)} of ${String.format(java.util.Locale.US, "%,d", t.totalLines)} lines.",
+                fontSize = 12.sp, color = Grey, modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
+        }
+        Box(Modifier.fillMaxSize().horizontalScroll(rememberScrollState())) {
+            LazyColumn(Modifier.requiredWidth(maxOf(longest * 7.3f + 32f, 360f).dp).fillMaxSize(),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)) {
+                items(t.lines.size) { i ->
+                    Text(t.lines[i], fontFamily = FontFamily.Monospace, fontSize = 12.sp, softWrap = false, maxLines = 1,
+                        color = Color(0xFF202124))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TableInfoDialog(vm: AppViewModel, onDismiss: () -> Unit) {
+    val e = vm.currentEntry()
+    val tv = vm.tableView
+    val rows = ArrayList<Pair<String, String>>()
+    rows += "File" to (e?.name ?: "")
+    e?.source?.let { rows += "From" to it }
+    val notes = ArrayList<String>()
+    if (tv != null) {
+        val m = tv.meta
+        rows += "Format" to "${m.delimiter} text (${m.charset})"
+        rows += "Rows" to String.format(java.util.Locale.US, "%,d", m.rows)
+        rows += "Plotted against" to when (m.xKind) {
+            XKind.TIME -> "${m.xName} (times as written in the file)"
+            XKind.ROW -> "Row number"
+            XKind.NUMBER -> m.xName
+        }
+        if (m.xKind == XKind.TIME && m.dayFirst) rows += "Dates" to "Read as day/month/year"
+        val numberCols = tv.plot.series.map { it.name + if (it.unit.isNotEmpty()) " (${it.unit})" else "" }
+        if (numberCols.isNotEmpty()) rows += "Number columns" to numberCols.joinToString(", ")
+        val textCols = m.names.indices.filter { m.kinds[it] == com.ssuviewer.core.ColKind.TEXT }.map { m.names[it] }
+        if (textCols.isNotEmpty()) rows += "Text columns" to textCols.joinToString(", ")
+        m.labelName?.let { rows += "Shown with the cursor" to it }
+        if (m.preamble.isNotEmpty()) rows += "Above the table" to m.preamble.joinToString("\n")
+        if (tv.plot.outside > 0) notes += "${String.format(java.util.Locale.US, "%,d", tv.plot.outside)} rows have dates far from the rest " +
+            "(a tool whose clock wasn't set writes dates like 01/01/2001). The plots start on the main period; use Show all dates to see them."
+        if (tv.plot.noX > 0 && m.xKind == XKind.TIME) notes += "${String.format(java.util.Locale.US, "%,d", tv.plot.noX)} rows have no date that could be read and aren't plotted."
+        if (m.truncated) notes += "The file is very long; only the first ${String.format(java.util.Locale.US, "%,d", m.rows)} rows are shown."
+    }
+    e?.error?.let { notes += it }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("File info") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                for ((k, value) in rows) if (value.isNotEmpty()) {
+                    Row(Modifier.padding(vertical = 3.dp)) {
+                        Text(k, color = Grey, fontSize = 14.sp, modifier = Modifier.width(112.dp))
+                        Text(value, fontSize = 14.sp)
+                    }
+                }
+                for (n in notes) Text(n, color = Color(0xFF3C4043), fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } },
+    )
+}
+
+@Composable
+private fun TableColumnsDialog(vm: AppViewModel, tv: TableView, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Columns") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                for (key in tv.order) {
+                    val s = tv.series[key] ?: continue
+                    val on = key in vm.tableVisible
+                    Row(Modifier.fillMaxWidth().clickable { vm.setTableChannel(key, !on) }, verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = on, onCheckedChange = { vm.setTableChannel(key, it) })
+                        Column {
+                            Text(s.name + if (s.unit.isNotEmpty()) " (${s.unit})" else "", color = Color(s.color), fontWeight = FontWeight.SemiBold)
+                            if (key in tv.counterKeys) Text("only counts up (record numbers, totals)", fontSize = 12.sp, color = Grey)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Done") } },
+    )
+}
+
+// ---------------------------------------------------------------------------
 // Evaluation results
 // ---------------------------------------------------------------------------
 
@@ -768,8 +994,9 @@ private fun KeyValue(k: String, v: String) {
 private fun ExportDialog(vm: AppViewModel, initialScope: String, onDismiss: () -> Unit, onChooseFolder: () -> Unit,
                          onExport: (ExportOptions) -> Unit) {
     val (fmt0, timing0, watson0) = remember { vm.exportPrefs() }
-    val current = vm.currentEntry()
-    val checked = vm.entries.filter { it.checked }
+    val current = vm.currentEntry()?.takeIf { !it.isTable }
+    val checked = vm.entries.filter { it.checked && !it.isTable }
+    val all = vm.entries.filter { !it.isTable }
     var scope by remember {
         mutableStateOf(when {
             initialScope == "selected" && current != null -> "selected"
@@ -790,7 +1017,8 @@ private fun ExportDialog(vm: AppViewModel, initialScope: String, onDismiss: () -
                 Label("Files")
                 if (current != null) Choice("This file (${current.name})", scope == "selected") { scope = "selected" }
                 if (checked.isNotEmpty()) Choice("Checked files (${checked.size})", scope == "checked") { scope = "checked" }
-                Choice("All files in the list (${vm.entries.size})", scope == "all") { scope = "all" }
+                Choice(if (all.size == vm.entries.size) "All files in the list (${all.size})" else "All .ssu files in the list (${all.size})",
+                    scope == "all") { scope = "all" }
                 Label("What to save")
                 Choice("Full CSV and summary CSV", fmt == "both") { fmt = "both" }
                 Choice("Full CSV only (every sample, ready to plot)", fmt == "full") { fmt = "full" }
@@ -815,7 +1043,7 @@ private fun ExportDialog(vm: AppViewModel, initialScope: String, onDismiss: () -
                 val ids = when (scope) {
                     "selected" -> listOfNotNull(current?.id)
                     "checked" -> checked.map { it.id }
-                    else -> vm.entries.map { it.id }
+                    else -> all.map { it.id }
                 }
                 onExport(ExportOptions(ids, fmt, timing, watson, utc, folder ?: Uri.EMPTY))
             }) { Text("Export") }

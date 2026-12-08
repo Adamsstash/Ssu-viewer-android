@@ -223,9 +223,15 @@ object Report {
                 }
             } ?: "never"
             val now = System.currentTimeMillis() / 1000.0
-            pg.y += 12f
-            text("Times are ${zoneText(clock, r.t0)}. Thresholds last changed: $changed. Evaluated ${clock.fmt(now)} " +
-                "on ${inp.deviceName}. $APP_NAME for Android $APP_VERSION.", paint(8f, grey))
+            val footer = layout("Times are ${zoneText(clock, r.t0)}. Thresholds last changed: $changed. Evaluated ${clock.fmt(now)} " +
+                "on ${inp.deviceName}. $APP_NAME for Android $APP_VERSION.", paint(8f, grey), width)
+            // on this page if it fits; otherwise under the plots (not on a page of its own)
+            val footerHere = pg.y + 12f + footer.height <= H - M
+            if (footerHere) {
+                pg.y += 12f
+                draw(pg.c!!, footer, M, pg.y)
+                pg.y += footer.height
+            }
 
             // plots for the run
             val st = PlotState().apply {
@@ -244,7 +250,7 @@ object Report {
                 pg.newPage()
                 text("Plots for this run", paint(12f, bold = true), 8f)
                 val renderer = PlotRenderer(1f)
-                val areaH = H - M - pg.y
+                val areaH = H - M - pg.y - if (footerHere) 0f else footer.height + 12f
                 val plotH = minOf(110f, (areaH - renderer.axisH) / n)
                 val totalH = plotH * n + renderer.axisH
                 val c = pg.c!!
@@ -253,6 +259,14 @@ object Report {
                 c.clipRect(0f, 0f, width, totalH)
                 renderer.draw(c, width, totalH, st, plotH, 0f, false)
                 c.restore()
+                pg.y += totalH
+                if (!footerHere) {
+                    pg.y += 12f
+                    draw(c, footer, M, pg.y)
+                }
+            } else if (!footerHere) {
+                pg.newPage()
+                draw(pg.c!!, footer, M, pg.y)
             }
             pg.finish()
             doc.writeTo(out)

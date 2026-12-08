@@ -8,6 +8,9 @@ import com.ssuviewer.core.Header
 import com.ssuviewer.core.SessionInfo
 import com.ssuviewer.core.Sessions
 import com.ssuviewer.core.Ssu
+import com.ssuviewer.core.Fmt
+import com.ssuviewer.core.TablePlot
+import com.ssuviewer.core.XKind
 import java.math.BigDecimal
 import java.math.RoundingMode
 import java.time.LocalDateTime
@@ -15,7 +18,7 @@ import java.time.OffsetDateTime
 import java.time.ZoneId
 
 const val APP_NAME = "SSU Viewer"
-const val APP_VERSION = "1.0"
+const val APP_VERSION = "1.1"
 
 /** (type, name, unit, colour, shown by default). Names from the file override these on the plots. */
 class ChannelDef(val type: String, val name: String, val unit: String, val color: Int, val defaultOn: Boolean)
@@ -152,13 +155,32 @@ class PlotSeries(val type: String, val name: String, val unit: String, val color
     }
 }
 
+/** What the plots need from a file: a .ssu battery log or a text table. Times are thousandths (ms for dates). */
+interface PlotData {
+    val series: Map<String, PlotSeries>
+    /** Series keys in the order they're stacked. */
+    val order: List<String>
+    val tMin: Double
+    val tMax: Double
+    /** What "Fit all" shows: a table can have stray dates far from the rest. */
+    val fitMin: Double
+    val fitMax: Double
+    val xKind: XKind
+    /** Times exactly as written in the file (no Local/UTC switching). */
+    val fixedClock: Boolean
+    val xName: String
+    val bars: Boolean
+    /** The read-out above the plots for the cursor at x (thousandths). */
+    fun cursorText(ms: Double, utc: Boolean): String
+}
+
 /** Everything the viewer needs for one file (the 16 MB memory dump is not kept). */
 class ViewData(
     val decoded: Decoded,
     val header: HeaderInfo,
-    val series: LinkedHashMap<String, PlotSeries>,
-    val tMin: Double,
-    val tMax: Double,
+    override val series: LinkedHashMap<String, PlotSeries>,
+    override val tMin: Double,
+    override val tMax: Double,
     val sessions: List<SessionInfo>,
     val records: Int,
     val awake: Int,
@@ -166,8 +188,16 @@ class ViewData(
     val samples: Long,
     val crcOk: Boolean?,
     val warnings: List<String>,
-) {
+) : PlotData {
     val eval = EvalData(decoded)
+    override val order: List<String> = CHANNELS.map { it.type }.filter { it in series }
+    override val fitMin get() = tMin
+    override val fitMax get() = tMax
+    override val xKind get() = XKind.TIME
+    override val fixedClock get() = false
+    override val xName get() = "Time"
+    override val bars get() = false
+    override fun cursorText(ms: Double, utc: Boolean): String = Clock(utc).fmt(ms / 1000.0)
 
     companion object {
         fun build(bytes: ByteArray): ViewData {
@@ -217,4 +247,58 @@ fun zoneText(clock: Clock, t: Double): String {
     val sign = if (off >= 0) "+" else "-"
     val a = Math.abs(off)
     return String.format(java.util.Locale.ROOT, "local time (UTC%s%02d:%02d)", sign, a / 3600, (a % 3600) / 60)
+}
+
+/** Colours for table columns, in order. */
+val TABLE_COLORS = intArrayOf(
+    0xFF1D5FA8.toInt(), 0xFFC23B22.toInt(), 0xFF0E7C66.toInt(), 0xFF7D3C98.toInt(), 0xFFD9730D.toInt(), 0xFF3A7D1F.toInt(),
+    0xFF34495E.toInt(), 0xFFA0522D.toInt(), 0xFF2471A3.toInt(), 0xFFB03A6F.toInt(), 0xFF6B7785.toInt(), 0xFF8E7B10.toInt(),
+)
+
+/** A .txt or .csv table ready to plot. */
+class TableView(val plot: TablePlot, val name: String, val rowNumbers: Boolean) : PlotData {
+    val meta = plot.meta
+    override val series = LinkedHashMap<String, PlotSeries>()
+    override val order: List<String>
+    val defaultVisible: Set<String>
+
+    init {
+        val keys = ArrayList<String>()
+        val vis = LinkedHashSet<String>()
+        for ((i, s) in plot.series.withIndex()) {
+            val key = "c${s.col}"
+            series[key] = PlotSeries(key, s.name, s.unit, TABLE_COLORS[i % TABLE_COLORS.size], s.t, s.v)
+            keys.add(key)
+            if (s.defaultOn) vis.add(key)
+        }
+        order = keys
+        defaultVisible = vis
+    }
+
+    /** Columns worth plotting (not just record numbers). */
+    val plottable: Int get() = plot.series.count { !meta.counters[it.col] }
+    val counterKeys: Set<String> = plot.series.filter { meta.counters[it.col] }.map { "c${it.col}" }.toSet()
+
+    private val pad = if (plot.bars) 0.6 else 0.0
+    override val tMin get() = plot.tMin - pad
+    override val tMax get() = plot.tMax + pad
+    override val fitMin get() = plot.fitMin - pad
+    override val fitMax get() = plot.fitMax + pad
+    override val xKind get() = meta.xKind
+    override val fixedClock get() = true
+    override val xName get() = meta.xName
+    override val bars get() = plot.bars
+
+    override fun cursorText(ms: Double, utc: Boolean): String {
+        val x = when (xKind) {
+            XKind.TIME -> Clock(true).fmt(ms / 1000.0)
+            XKind.ROW -> "Row " + String.format(java.util.Locale.US, "%,d", Math.round(ms / 1000.0))
+            XKind.NUMBER -> "$xName " + Fmt.fmt3(ms / 1000.0)
+        }
+        val lab = plot.labelAt(ms)
+        return if (lab.isNullOrEmpty()) x else "$x · $lab"
+    }
+
+    /** Same columns, same choice of what to show. */
+    val signature: String = Integer.toHexString(meta.names.joinToString("|").hashCode())
 }

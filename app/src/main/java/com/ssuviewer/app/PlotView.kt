@@ -16,6 +16,7 @@ import android.view.ViewConfiguration
 import com.ssuviewer.core.Clock
 import com.ssuviewer.core.Fmt
 import com.ssuviewer.core.Rule
+import com.ssuviewer.core.XKind
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
@@ -26,7 +27,7 @@ import kotlin.math.pow
 
 /** What gets drawn. Times on the plots are epoch milliseconds. */
 class PlotState {
-    var data: ViewData? = null
+    var data: PlotData? = null
     var visible: List<String> = emptyList()
     var utc = false
     var rules: List<Rule> = emptyList()
@@ -39,8 +40,11 @@ class PlotState {
 
     fun shown(): List<PlotSeries> {
         val d = data ?: return emptyList()
-        return CHANNELS.mapNotNull { c -> if (c.type in visible) d.series[c.type] else null }
+        return d.order.mapNotNull { k -> if (k in visible) d.series[k] else null }
     }
+
+    /** The clock for labels: tables show times exactly as written. */
+    fun clock(): Clock = Clock(utc || (data?.fixedClock == true))
 }
 
 /**
@@ -75,6 +79,8 @@ class PlotRenderer(private val unit: Float) {
         pathEffect = DashPathEffect(floatArrayOf(4f * unit, 3f * unit), 0f)
     }
     private val bg = Paint().apply { color = Color.WHITE }
+    private val dot = Paint().apply { style = Paint.Style.FILL; isAntiAlias = true }
+    private val bar = Paint().apply { style = Paint.Style.FILL; isAntiAlias = false }
 
     // column scratch space
     private var cHas = BooleanArray(0)
@@ -91,11 +97,13 @@ class PlotRenderer(private val unit: Float) {
         canvas.drawRect(0f, 0f, w, h, bg)
         val shown = st.shown()
         if (shown.isEmpty()) return
-        val clock = Clock(st.utc)
+        val clock = st.clock()
         val plotsBottom = h - axisH
         val left = leftW
         val right = w - rightPad
-        val ticks = timeTicks(st.startMs, st.endMs, right - left, clock)
+        val xKind = st.data?.xKind ?: XKind.TIME
+        val ticks = if (xKind == XKind.TIME) timeTicks(st.startMs, st.endMs, right - left, clock)
+        else numberTicks(st.startMs, st.endMs, right - left, xKind == XKind.ROW)
         canvas.save()
         canvas.clipRect(0f, 0f, w, plotsBottom)
         for ((i, s) in shown.withIndex()) {
@@ -105,7 +113,8 @@ class PlotRenderer(private val unit: Float) {
             drawPlot(canvas, s, RectF(left, top, right, bottom), st, ticks, clock, cursor)
         }
         canvas.restore()
-        drawTimeAxis(canvas, left, right, plotsBottom, ticks, clock, st)
+        if (xKind == XKind.TIME) drawTimeAxis(canvas, left, right, plotsBottom, ticks, clock, st)
+        else drawNumberAxis(canvas, left, right, plotsBottom, ticks, st)
     }
 
     private fun xOf(ms: Double, r: RectF, st: PlotState): Float =
@@ -119,6 +128,7 @@ class PlotRenderer(private val unit: Float) {
         var yLo = agg.yMin
         var yHi = agg.yMax
         if (yLo.isNaN()) { yLo = 0.0; yHi = 1.0 }
+        if (st.data?.bars == true) { yLo = min(yLo, 0.0); yHi = max(yHi, 0.0) }
         if (yHi - yLo < 1e-9) {
             val pad = if (abs(yLo) > 1e-9) abs(yLo) * 0.05 else 0.5
             yLo -= pad; yHi += pad
@@ -167,6 +177,8 @@ class PlotRenderer(private val unit: Float) {
         }
         // the data
         line.color = s.color
+        dot.color = s.color
+        bar.color = Color.argb(200, Color.red(s.color), Color.green(s.color), Color.blue(s.color))
         drawSeries(canvas, s, r, st, ncols, pxPerMs, agg, ::yOf)
         // run being picked
         st.pickStart?.let { ps ->
@@ -289,10 +301,26 @@ class PlotRenderer(private val unit: Float) {
                            agg: Agg, yOf: (Double) -> Float) {
         nseg = 0
         fun xAt(ms: Long): Float = (r.left + (ms - st.startMs) * pxPerMs).toFloat()
+        if (agg.raw && st.data?.bars == true) {
+            // one bar per row, from zero
+            val half = max(1f, (0.36 * 1000.0 * pxPerMs).toFloat())
+            val y0 = yOf(0.0)
+            for (i in agg.i0 until agg.i1) {
+                val v = s.v[i]
+                if (v.isNaN()) continue
+                val x = xAt(s.t[i])
+                val y = yOf(v.toDouble())
+                canvas.drawRect(x - half, min(y, y0), x + half, max(y, y0) + if (y == y0) 1f * unit else 0f, bar)
+            }
+            return
+        }
         if (agg.raw) {
             var px = 0f
             var py = 0f
             var have = false
+            // few points on screen: mark each one
+            val marks = (agg.i1 - agg.i0) * 8 <= ncols
+            val rad = 2.2f * unit
             for (i in agg.i0 until agg.i1) {
                 val v = s.v[i]
                 if (v.isNaN()) { have = false; continue }
@@ -300,6 +328,8 @@ class PlotRenderer(private val unit: Float) {
                 val y = yOf(v.toDouble())
                 if (have) seg(px, py, x, y)
                 else seg(x, y, x + 0.5f, y)         // a lone point still shows
+                if (marks) canvas.drawCircle(x, y, rad, dot)
+                else if (!have && (i + 1 >= agg.i1 || s.v[i + 1].isNaN())) canvas.drawCircle(x, y, rad * 0.8f, dot)
                 px = x; py = y; have = true
             }
         } else {
@@ -354,6 +384,46 @@ class PlotRenderer(private val unit: Float) {
             k++
         }
         return Ticks(step, out)
+    }
+
+    /** Ticks for row numbers and other plain numbers (x in thousandths). */
+    fun numberTicks(startMs: Double, endMs: Double, width: Float, whole: Boolean): Ticks {
+        val lo = startMs / 1000.0
+        val hi = endMs / 1000.0
+        val span = hi - lo
+        if (!(span > 0) || width <= 0) return Ticks(1, emptyList())
+        val need = axisText.measureText("000,000") + 18f * unit
+        var step = max(0.001, niceStep(span, max(1, (width / need).toInt())))
+        if (whole && step < 1.0) step = 1.0
+        val out = ArrayList<Double>()
+        var x = ceil(lo / step) * step
+        var k = 0
+        while (x <= hi + 1e-9 && k++ < 400) {
+            out.add(x * 1000.0)
+            x += step
+        }
+        return Ticks(Math.round(step * 1000.0), out)
+    }
+
+    private fun drawNumberAxis(canvas: Canvas, left: Float, right: Float, top: Float, ticks: Ticks, st: PlotState) {
+        canvas.drawLine(left, top, right, top, frame)
+        val w = right - left
+        val stepX = ticks.step / 1000.0
+        val dec = if (stepX >= 1.0) 0 else max(0, -floor(log10(stepX) + 1e-9).toInt())
+        for (ms in ticks.values) {
+            val x = (left + (ms - st.startMs) / (st.endMs - st.startMs) * w).toFloat()
+            if (x < left - 1 || x > right + 1) continue
+            canvas.drawLine(x, top, x, top + 4f * unit, frame)
+            val v = ms / 1000.0
+            val label = if (dec == 0) String.format(java.util.Locale.US, "%,d", Math.round(v)) else String.format(java.util.Locale.US, "%.${dec}f", v)
+            val lw = axisText.measureText(label)
+            canvas.drawText(label, x - lw / 2, top + 15f * unit, axisText)
+        }
+        val name = st.data?.xName ?: ""
+        if (name.isNotEmpty()) {
+            val nw = axisText.measureText(name)
+            canvas.drawText(name, left + (w - nw) / 2, top + 29f * unit, axisText)
+        }
     }
 
     private fun drawTimeAxis(canvas: Canvas, left: Float, right: Float, top: Float, ticks: Ticks, clock: Clock, st: PlotState) {
@@ -417,9 +487,9 @@ class PlotView(context: Context) : View(context) {
     var onRunEdited: ((Double, Double) -> Unit)? = null
     var onCursor: ((String) -> Unit)? = null
 
-    private var dataRef: ViewData? = null
+    private var dataRef: PlotData? = null
 
-    fun setData(data: ViewData?) {
+    fun setData(data: PlotData?) {
         if (data === dataRef) return
         dataRef = data
         state.data = data
@@ -438,6 +508,15 @@ class PlotView(context: Context) : View(context) {
         if (d == null) {
             invalidate(); return
         }
+        val pad = (d.fitMax - d.fitMin) * 0.01
+        state.startMs = (d.fitMin - pad) * 1000.0
+        state.endMs = (d.fitMax + pad) * 1000.0
+        invalidate()
+    }
+
+    /** Everything, including stray dates far from the rest. */
+    fun showEverything() {
+        val d = state.data ?: return
         val pad = (d.tMax - d.tMin) * 0.01
         state.startMs = (d.tMin - pad) * 1000.0
         state.endMs = (d.tMax + pad) * 1000.0
@@ -490,7 +569,7 @@ class PlotView(context: Context) : View(context) {
 
     fun cursorText(): String {
         val c = state.cursorMs ?: return ""
-        return Clock(state.utc).fmt(c / 1000.0)
+        return state.data?.cursorText(c, state.utc) ?: ""
     }
 
     private fun setCursor(x: Float) {

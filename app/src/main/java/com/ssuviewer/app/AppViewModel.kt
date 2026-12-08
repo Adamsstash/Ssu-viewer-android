@@ -20,6 +20,11 @@ import com.ssuviewer.core.Progress
 import com.ssuviewer.core.Rule
 import com.ssuviewer.core.Ssu
 import com.ssuviewer.core.SsuException
+import com.ssuviewer.core.Table
+import com.ssuviewer.core.TableException
+import com.ssuviewer.core.TablePlot
+import com.ssuviewer.core.TextLines
+import com.ssuviewer.core.TextView
 import com.ssuviewer.core.ThresholdStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -34,16 +39,26 @@ import java.io.File
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 
-/** One .ssu file in the list. The app keeps its own copy, so files stay openable. */
+const val KIND_SSU = "ssu"
+const val KIND_TABLE = "table"
+
+/** One file in the list: a .ssu battery file or a .txt/.csv table. The app keeps its own copy, so files stay openable. */
 data class Entry(
     val id: String,
     val name: String,
     val size: Long,
+    val kind: String = KIND_SSU,
     val header: HeaderInfo? = null,
+    /** Tables: "Tab-separated · 1,451 rows · 2 to plot". */
+    val info: String? = null,
+    /** Files out of a zip: "Post_Run_6.zip › Post Run 6/2026-12-07". */
+    val source: String? = null,
     val error: String? = null,
     val status: String = "Reading…",
     val checked: Boolean = false,
-)
+) {
+    val isTable: Boolean get() = kind == KIND_TABLE
+}
 
 data class ExportOptions(
     val ids: List<String>,
@@ -74,7 +89,21 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var loadError by mutableStateOf<String?>(null); private set
     var utc by mutableStateOf(prefs.getBoolean("utc", false)); private set
     var visible by mutableStateOf(loadVisible()); private set
-    var message by mutableStateOf<String?>(null)
+    /** One message for the bar at the bottom. A new object each time, so the same text can show twice. */
+    class UiMessage(val text: String)
+
+    var messageEvent by mutableStateOf<UiMessage?>(null); private set
+
+    /** Setting it shows the text at the bottom of the screen. */
+    var message: String?
+        get() = messageEvent?.text
+        set(v) {
+            messageEvent = v?.let { UiMessage(it) }
+        }
+
+    fun messageShown(m: UiMessage) {
+        if (messageEvent === m) messageEvent = null
+    }
 
     // post-run evaluation
     val store = ThresholdStore(File(ctx.filesDir, "thresholds.json"))
@@ -86,6 +115,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Goes up each time a run is picked by tapping, so the results open by themselves. */
     var runPicked by mutableStateOf(0); private set
 
+    // tables
+    var tableView by mutableStateOf<TableView?>(null); private set
+    var tableText by mutableStateOf<TextView?>(null); private set
+    /** "plot" or "text". */
+    var tableMode by mutableStateOf("plot"); private set
+    var tableVisible by mutableStateOf<Set<String>>(emptySet()); private set
+    private var tableViewId: String? = null
+
+    /** A message that needs reading, shown in a dialog: (title, text). */
+    var notice by mutableStateOf<Pair<String, String>?>(null)
+
     // export
     val exportProgress = MutableStateFlow<ExportProgress?>(null)
     var exportOutcome by mutableStateOf<ExportOutcome?>(null)
@@ -93,6 +133,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var exportFolder by mutableStateOf(prefs.getString("export_folder", null)?.let { Uri.parse(it) }); private set
 
     private var decodeJob: Job? = null
+    private var decodeId: String? = null
 
     init {
         loadIndex()
@@ -107,19 +148,26 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 for (i in 0 until arr.length()) {
                     val o = arr.getJSONObject(i)
                     val id = o.getString("id")
-                    if (File(dir, "$id.ssu").exists()) list.add(Entry(id, o.getString("name"), o.optLong("size")))
+                    val kind = o.optString("kind", KIND_SSU)
+                    val info = o.optString("info").takeIf { it.isNotEmpty() }
+                    if (fileOf(id, kind).exists()) {
+                        list.add(Entry(id, o.getString("name"), o.optLong("size"), kind, info = info,
+                            source = o.optString("source").takeIf { it.isNotEmpty() },
+                            status = if (kind == KIND_TABLE && info != null) "" else "Reading…"))
+                    }
                 }
             }
         } catch (e: Exception) {
             // start with an empty list if the index is damaged
         }
         entries = list
-        for (e in list) readHeader(e.id)
+        for (e in list) if (!e.isTable) readHeader(e.id) else if (e.info == null) readInfo(e.id)
     }
 
     private fun saveIndex() {
         val arr = JSONArray()
-        for (e in entries) arr.put(JSONObject().put("id", e.id).put("name", e.name).put("size", e.size))
+        for (e in entries) arr.put(JSONObject().put("id", e.id).put("name", e.name).put("size", e.size).put("kind", e.kind)
+            .put("info", e.info).put("source", e.source))
         try {
             indexFile.writeText(arr.toString())
         } catch (e: Exception) {
@@ -131,7 +179,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         entries = entries.map { if (it.id == id) f(it) else it }
     }
 
-    fun fileOf(id: String) = File(dir, "$id.ssu")
+    fun fileOf(id: String, kind: String = KIND_SSU) = File(dir, if (kind == KIND_TABLE) "$id.tbl" else "$id.ssu")
+    fun fileOf(e: Entry) = fileOf(e.id, e.kind)
 
     private fun displayName(uri: Uri): String? {
         return try {
@@ -145,57 +194,107 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private class AddCounts {
         var added = 0
+        var addedTables = 0
         var already = 0
         var skipped = 0
+        var excel = 0
         var failed = 0
         var fromZips = 0
         var zipOthers = 0
         val zipNames = ArrayList<String>()
         val zipErrors = ArrayList<String>()
+        /** A few of the files that were skipped, for the message. */
+        val otherNames = ArrayList<String>()
+        /** Files added, or already in the list. */
+        val ids = ArrayList<String>()
+    }
+
+    private enum class Kind { SSU, TABLE, ZIP, EXCEL, OTHER }
+
+    private fun kindOf(name: String, head: ByteArray): Kind {
+        val lower = name.lowercase()
+        if (EXCEL_EXT.any { lower.endsWith(it) }) return Kind.EXCEL
+        val zipMagic = head.size >= 4 && head[0] == 'P'.code.toByte() && head[1] == 'K'.code.toByte() && head[2] == 3.toByte() && head[3] == 4.toByte()
+        if (zipMagic || lower.endsWith(".zip")) return Kind.ZIP
+        if (lower.endsWith(".ssu") || looksLikeSsu(head)) return Kind.SSU
+        if (TextLines.looksLikeText(head) && (TABLE_EXT.any { lower.endsWith(it) } || !lower.substringAfterLast('/').contains('.'))) return Kind.TABLE
+        return Kind.OTHER
+    }
+
+    private fun looksLikeSsu(head: ByteArray): Boolean {
+        val n = minOf(head.size, 4096)
+        if (n == 0) return false
+        val s = String(head, 0, n, Charsets.ISO_8859_1)
+        val t = s.trimStart('\u00EF', '\u00BB', '\u00BF', ' ', '\n', '\r', '\t')
+        return t.startsWith("<") && (s.contains("<logger") || s.contains("loggerCommands"))
+    }
+
+    private fun readHead(uri: Uri): ByteArray = try {
+        ctx.contentResolver.openInputStream(uri)?.use { readHead(it) } ?: ByteArray(0)
+    } catch (e: Exception) {
+        ByteArray(0)
+    }
+
+    private fun readHead(inp: java.io.InputStream): ByteArray {
+        val buf = ByteArray(65536)
+        var n = 0
+        while (n < buf.size) {
+            val r = inp.read(buf, n, buf.size - n)
+            if (r < 0) break
+            n += r
+        }
+        return buf.copyOf(n)
     }
 
     /** Add one file that is already copied into the app's folder as [dest]. */
-    private fun addCopied(name: String, dest: File, c: AddCounts) {
+    private fun addCopied(name: String, dest: File, kind: String, source: String?, c: AddCounts) {
         val size = dest.length()
         if (size == 0L) {
             dest.delete()
             c.failed++
             return
         }
-        if (entries.any { it.name == name && it.size == size }) {
+        val dup = entries.firstOrNull { it.name == name && it.size == size && it.kind == kind }
+        if (dup != null) {
             dest.delete()
             c.already++
+            c.ids += dup.id
             return
         }
-        val id = dest.name.removeSuffix(".ssu")
-        entries = entries + Entry(id, name, size)
+        val id = dest.nameWithoutExtension
+        entries = entries + Entry(id, name, size, kind, source = source)
         c.added++
-        readHeader(id)
+        c.ids += id
+        if (kind == KIND_TABLE) {
+            c.addedTables++
+            readInfo(id)
+        } else readHeader(id)
     }
 
-    private fun looksLikeZip(uri: Uri): Boolean = try {
-        ctx.contentResolver.openInputStream(uri)?.use { inp ->
-            val b = ByteArray(4)
-            inp.read(b) == 4 && b[0] == 'P'.code.toByte() && b[1] == 'K'.code.toByte() && b[2] == 3.toByte() && b[3] == 4.toByte()
-        } ?: false
-    } catch (e: Exception) {
-        false
-    }
+    private class Found(val name: String, val file: File, val kind: String, val source: String)
 
-    /** Every .ssu file inside a zip (subfolders and zips inside zips too). Returns (name, copied file). */
-    private fun extractZip(uri: Uri, c: AddCounts): List<Pair<String, File>> {
-        val out = ArrayList<Pair<String, File>>()
-        fun walk(zin: java.util.zip.ZipInputStream, depth: Int) {
+    /** Every .ssu, .txt and .csv file inside a zip (subfolders and zips inside zips too). */
+    private fun extractZip(uri: Uri, zipName: String, c: AddCounts): List<Found> {
+        val out = ArrayList<Found>()
+        var others = 0
+        val otherNames = ArrayList<String>()
+        fun walk(zin: java.util.zip.ZipInputStream, depth: Int, where: String) {
             while (true) {
                 val e = zin.nextEntry ?: break
                 if (e.isDirectory) continue
                 val path = e.name.replace('\\', '/')
                 val base = path.substringAfterLast('/')
+                val folder = path.substringBeforeLast('/', "")
                 val lower = base.lowercase()
                 if (path.startsWith("__MACOSX/") || base.startsWith("._") || base.isEmpty()) continue
+                val kind = when {
+                    lower.endsWith(".ssu") -> KIND_SSU
+                    TABLE_EXT.any { lower.endsWith(it) } -> KIND_TABLE
+                    else -> null
+                }
                 when {
-                    lower.endsWith(".ssu") -> {
-                        val dest = fileOf(UUID.randomUUID().toString())
+                    kind != null -> {
+                        val dest = fileOf(UUID.randomUUID().toString(), kind)
                         var n = 0L
                         dest.outputStream().use { o ->
                             val buf = ByteArray(1 shl 16)
@@ -207,16 +306,25 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                                 o.write(buf, 0, r)
                             }
                         }
-                        out.add(base to dest)
+                        val text = kind == KIND_SSU || dest.inputStream().use { TextLines.looksLikeText(readHead(it)) }
+                        if (text) out.add(Found(base, dest, kind, if (folder.isEmpty()) where else "$where › $folder"))
+                        else {
+                            dest.delete()
+                            others++
+                            if (otherNames.size < 4) otherNames += base
+                        }
                     }
                     lower.endsWith(".zip") && depth < 4 -> {
                         // a zip inside the zip: read it without closing the outer one
                         val inner = java.util.zip.ZipInputStream(object : java.io.FilterInputStream(zin) {
                             override fun close() {}
                         })
-                        walk(inner, depth + 1)
+                        walk(inner, depth + 1, "$where › $base")
                     }
-                    else -> c.zipOthers++
+                    else -> {
+                        others++
+                        if (otherNames.size < 4) otherNames += base
+                    }
                 }
             }
         }
@@ -228,93 +336,146 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         } catch (e: Exception) {
             // not available on this phone
         }
-        val before = c.zipOthers
         var lastError: Exception? = null
         for (cs in charsets) {
-            out.forEach { it.second.delete() }
+            out.forEach { it.file.delete() }
             out.clear()
-            c.zipOthers = before
+            others = 0
+            otherNames.clear()
             try {
                 ctx.contentResolver.openInputStream(uri)?.use { raw ->
-                    walk(java.util.zip.ZipInputStream(java.io.BufferedInputStream(raw, 1 shl 16), cs), 0)
+                    walk(java.util.zip.ZipInputStream(java.io.BufferedInputStream(raw, 1 shl 16), cs), 0, zipName)
                 } ?: throw java.io.IOException("couldn't open it")
+                c.zipOthers += others
+                for (o in otherNames) if (c.otherNames.size < 4) c.otherNames += o
                 return out
             } catch (e: IllegalArgumentException) {
                 lastError = e
             } catch (e: Exception) {
-                out.forEach { it.second.delete() }
+                out.forEach { it.file.delete() }
                 throw e
             }
         }
-        out.forEach { it.second.delete() }
+        out.forEach { it.file.delete() }
         throw java.io.IOException("the file names in it couldn't be read (${lastError?.message})")
     }
 
-    /** Add files: .ssu files, and zips holding .ssu files (WhatsApp, email...).
-     *  fromPicker: skip other names that don't end in .ssu (like the desktop does). */
+    /**
+     * Add files: .ssu files, .txt/.csv tables, and zips holding them (WhatsApp, email...).
+     * fromPicker: chosen in the app. Otherwise (shared or opened from another app) a single
+     * file opens straight away.
+     */
     fun addUris(uris: List<Uri>, fromPicker: Boolean) {
         if (uris.isEmpty()) return
         viewModelScope.launch {
             val c = AddCounts()
             for (uri in uris) {
-                val name = withContext(Dispatchers.IO) { displayName(uri) } ?: "file.ssu"
-                val lower = name.lowercase()
-                val zip = lower.endsWith(".zip") || (!lower.endsWith(".ssu") && withContext(Dispatchers.IO) { looksLikeZip(uri) })
-                if (zip) {
-                    val res = withContext(Dispatchers.IO) {
-                        try {
-                            Result.success(extractZip(uri, c))
-                        } catch (e: Throwable) {
-                            Result.failure(e)
+                val name = withContext(Dispatchers.IO) { displayName(uri) } ?: "file"
+                val head = withContext(Dispatchers.IO) { readHead(uri) }
+                when (val k = kindOf(name, head)) {
+                    Kind.ZIP -> {
+                        val res = withContext(Dispatchers.IO) {
+                            try {
+                                Result.success(extractZip(uri, name, c))
+                            } catch (e: Throwable) {
+                                Result.failure(e)
+                            }
+                        }
+                        res.onSuccess { found ->
+                            c.zipNames += name
+                            for (f in found) {
+                                val was = c.added
+                                addCopied(f.name, f.file, f.kind, f.source, c)
+                                if (c.added > was) c.fromZips++
+                            }
+                        }.onFailure { e ->
+                            c.zipErrors += "$name: ${friendly(e)}"
                         }
                     }
-                    res.onSuccess { found ->
-                        c.zipNames += name
-                        for ((n, f) in found) {
-                            val was = c.added
-                            addCopied(n, f, c)
-                            if (c.added > was) c.fromZips++
+                    Kind.SSU, Kind.TABLE -> {
+                        val kind = if (k == Kind.SSU) KIND_SSU else KIND_TABLE
+                        val dest = fileOf(UUID.randomUUID().toString(), kind)
+                        val ok = withContext(Dispatchers.IO) {
+                            try {
+                                ctx.contentResolver.openInputStream(uri)?.use { inp -> dest.outputStream().use { inp.copyTo(it, 1 shl 16) } }
+                                dest.exists()
+                            } catch (e: Exception) {
+                                dest.delete()
+                                false
+                            }
                         }
-                    }.onFailure { e ->
-                        c.zipErrors += "$name: ${friendly(e)}"
+                        if (!ok) {
+                            c.failed++
+                            continue
+                        }
+                        addCopied(name, dest, kind, null, c)
                     }
-                    continue
-                }
-                if (fromPicker && !lower.endsWith(".ssu")) {
-                    c.skipped++
-                    continue
-                }
-                val dest = fileOf(UUID.randomUUID().toString())
-                val ok = withContext(Dispatchers.IO) {
-                    try {
-                        ctx.contentResolver.openInputStream(uri)?.use { inp -> dest.outputStream().use { inp.copyTo(it, 1 shl 16) } }
-                        dest.exists()
-                    } catch (e: Exception) {
-                        dest.delete()
-                        false
+                    Kind.EXCEL -> {
+                        c.excel++
+                        if (c.otherNames.size < 4) c.otherNames += name
+                    }
+                    Kind.OTHER -> {
+                        c.skipped++
+                        if (c.otherNames.size < 4) c.otherNames += name
                     }
                 }
-                if (!ok) {
-                    c.failed++
-                    continue
-                }
-                addCopied(name, dest, c)
             }
             saveIndex()
-            val parts = ArrayList<String>()
-            parts += "Added ${c.added} file${if (c.added == 1) "" else "s"}" +
-                (if (c.zipNames.isNotEmpty()) " (${c.fromZips} from ${if (c.zipNames.size == 1) c.zipNames[0] else "${c.zipNames.size} zip files"})" else "") + "."
-            if (c.already > 0) parts += "${c.already} already in the list."
-            if (c.zipOthers > 0) parts += "Skipped ${c.zipOthers} other file${if (c.zipOthers == 1) "" else "s"} in the zip."
-            if (c.skipped > 0) parts += if (c.skipped == 1) "Skipped 1 item that isn't a .ssu or .zip file." else "Skipped ${c.skipped} items that aren't .ssu or .zip files."
-            if (c.failed > 0) parts += "${c.failed} couldn't be read."
-            for (z in c.zipErrors) parts += "Couldn't open $z."
-            if (c.zipNames.isNotEmpty() && c.added == 0 && c.already == 0) parts += "No .ssu files were in it."
-            message = parts.joinToString(" ")
+            report(c, fromPicker)
         }
     }
 
-    /** Every .ssu file in a folder (and its subfolders). */
+    private fun plural(n: Int, one: String, many: String = one + "s") = "$n ${if (n == 1) one else many}"
+
+    /** Tell what happened: a short message, or a dialog when nothing could be added. */
+    private fun report(c: AddCounts, fromPicker: Boolean) {
+        val like = if (c.otherNames.isNotEmpty()) " (like ${c.otherNames.take(3).joinToString(", ")})" else ""
+        if (c.added == 0 && c.already == 0) {
+            val lines = ArrayList<String>()
+            if (c.zipNames.isNotEmpty()) {
+                val one = c.zipNames.size == 1
+                lines += (if (one) c.zipNames[0] else "Those zip files") + " ${if (one) "has" else "have"} no .ssu, .txt or .csv files in ${if (one) "it" else "them"}." +
+                    if (c.zipOthers > 0) " There ${if (c.zipOthers == 1) "is" else "are"} ${plural(c.zipOthers, "other file")}$like." else ""
+            }
+            if (c.excel > 0) lines += "Excel files can't be opened here. In Excel, save the sheet as CSV (File › Save As › CSV) and open that."
+            if (c.skipped > 0) {
+                val what = if (c.skipped == 1 && c.zipNames.isEmpty() && c.otherNames.isNotEmpty()) c.otherNames[0] else plural(c.skipped, "file") + like
+                lines += "SSU Viewer can't open $what. It opens .ssu battery files, .txt and .csv files, and zips of them."
+            }
+            if (c.failed > 0) lines += "${plural(c.failed, "file")} couldn't be read (empty or unreadable)."
+            for (z in c.zipErrors) lines += "Couldn't open $z."
+            if (lines.isEmpty()) lines += "Nothing was added."
+            notice = "Nothing to open" to lines.joinToString("\n\n")
+            return
+        }
+        val parts = ArrayList<String>()
+        val nSsu = c.added - c.addedTables
+        if (c.added > 0) {
+            val what = when {
+                nSsu > 0 && c.addedTables > 0 -> "${plural(nSsu, ".ssu file")} and ${plural(c.addedTables, ".txt/.csv file")}"
+                nSsu > 0 -> plural(nSsu, ".ssu file")
+                else -> plural(c.addedTables, ".txt/.csv file")
+            }
+            val zips = if (c.zipNames.size == 1) c.zipNames[0] else "${c.zipNames.size} zip files"
+            parts += "Added $what" + when {
+                c.zipNames.isEmpty() -> ""
+                c.fromZips == c.added -> " from $zips"
+                else -> " (${c.fromZips} from $zips)"
+            } + "."
+            if (c.already > 0) parts += "${c.already} already in the list."
+        } else {
+            parts += if (c.already == 1) "That file is already in the list." else "Those ${c.already} files are already in the list."
+        }
+        if (c.zipOthers > 0) parts += "Skipped ${plural(c.zipOthers, "other file")} in the zip$like."
+        if (c.excel > 0) parts += "Excel files can't be opened: save them as CSV."
+        if (c.skipped > 0) parts += "Skipped ${plural(c.skipped, "file")} SSU Viewer can't open."
+        if (c.failed > 0) parts += "${c.failed} couldn't be read."
+        for (z in c.zipErrors) parts += "Couldn't open $z."
+        message = parts.joinToString(" ")
+        if (!fromPicker && c.ids.size == 1) open(c.ids[0])
+    }
+
+    /** Every .ssu, .txt, .csv and .zip file in a folder (and its subfolders). */
     fun addTree(tree: Uri) {
         viewModelScope.launch {
             var problem: String? = null
@@ -328,7 +489,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 out
             }
             if (found.isEmpty()) {
-                message = problem ?: "No .ssu files in that folder."
+                message = problem ?: "No .ssu, .txt or .csv files in that folder."
                 return@launch
             }
             addUris(found, fromPicker = true)
@@ -347,7 +508,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             rows.sortBy { it.second.lowercase() }
             for ((id, name, mime) in rows) {
                 if (mime == DocumentsContract.Document.MIME_TYPE_DIR) walk(tree, id, out, depth + 1)
-                else if (name.lowercase().endsWith(".ssu")) out.add(DocumentsContract.buildDocumentUriUsingTree(tree, id))
+                else if (name.lowercase().let { n -> n.endsWith(".ssu") || n.endsWith(".zip") || TABLE_EXT.any { n.endsWith(it) } }) {
+                    out.add(DocumentsContract.buildDocumentUriUsingTree(tree, id))
+                }
             }
         }
     }
@@ -371,9 +534,32 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private fun readInfo(id: String) {
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                headerGate.withPermit {
+                    try {
+                        Result.success(Table.quickSummary(fileOf(id, KIND_TABLE).readBytes()))
+                    } catch (e: Throwable) {
+                        Result.failure(e)
+                    }
+                }
+            }
+            res.onSuccess { info ->
+                update(id) { it.copy(info = info, status = if (tableViewId == id) "Ready" else if (it.status == "Reading…") "" else it.status) }
+                saveIndex()
+            }.onFailure { e ->
+                update(id) { it.copy(error = friendly(e), status = "Error") }
+            }
+        }
+    }
+
     fun remove(id: String) {
+        if (decodeId == id) stopDecode()
+        val e = entries.firstOrNull { it.id == id }
         entries = entries.filter { it.id != id }
-        fileOf(id).delete()
+        if (e != null) fileOf(e).delete()
+        if (tableViewId == id) dropTable()
         if (currentId == id) closeFile()
         if (viewId == id) {
             view = null
@@ -383,7 +569,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun removeAll() {
-        for (e in entries) fileOf(e.id).delete()
+        stopDecode()
+        for (e in entries) fileOf(e).delete()
+        dropTable()
         entries = emptyList()
         closeFile()
         view = null
@@ -402,17 +590,29 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val e = entries.firstOrNull { it.id == id } ?: return
         currentId = id
         clearRunState()
+        if (e.isTable) {
+            openTable(e, false)
+            return
+        }
         if (viewId == id && view != null) return
-        decodeJob?.cancel()
+        loadError = null
+        if (decodeId == id && decodeJob?.isActive == true) {
+            // still reading it from the last time it was opened
+            loading = "Reading ${e.name}…"
+            return
+        }
+        stopDecode()
         view = null
         viewId = null
-        loadError = null
+        dropTable()
+        entries.filter { it.id != id && it.status == "Ready" }.forEach { o -> update(o.id) { it.copy(status = "") } }
         if (e.error != null && e.header == null) {
             loadError = "Can't open ${e.name}: ${e.error}"
             return
         }
         loading = "Reading ${e.name}…"
         update(id) { it.copy(status = "Loading…") }
+        decodeId = id
         decodeJob = viewModelScope.launch {
             val res = withContext(Dispatchers.Default) {
                 try {
@@ -424,18 +624,123 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     Result.failure(e)
                 }
             }
-            if (currentId != id) return@launch
-            loading = null
+            decodeId = null
+            // Kept even if the list was shown again meanwhile, so opening the file again is instant.
+            if (currentId == id) loading = null
             res.onSuccess { v ->
                 view = v
                 viewId = id
                 update(id) { it.copy(status = "Ready") }
-                entries.filter { it.id != id && it.status == "Ready" }.forEach { o -> update(o.id) { it.copy(status = "") } }
             }.onFailure { ex ->
-                loadError = "Can't open ${e.name}: ${friendly(ex)}"
+                if (currentId == id) loadError = "Can't open ${e.name}: ${friendly(ex)}"
                 update(id) { it.copy(status = "Error", error = friendly(ex)) }
             }
         }
+    }
+
+    private fun dropTable() {
+        tableView = null
+        tableText = null
+        tableViewId = null
+    }
+
+    /** Open a .txt/.csv table. rowNumbers: plot against the row number instead of the dates. */
+    private fun openTable(e: Entry, rowNumbers: Boolean) {
+        val id = e.id
+        loadError = null
+        if (tableViewId == id && tableView?.rowNumbers == rowNumbers) {
+            loading = null
+            return
+        }
+        if (decodeId == id && decodeJob?.isActive == true) {
+            loading = "Reading ${e.name}…"
+            return
+        }
+        stopDecode()
+        // one big file in memory at a time
+        view = null
+        viewId = null
+        dropTable()
+        entries.filter { it.id != id && it.status == "Ready" }.forEach { o -> update(o.id) { it.copy(status = "") } }
+        loading = "Reading ${e.name}…"
+        update(id) { it.copy(status = "Loading…") }
+        decodeId = id
+        decodeJob = viewModelScope.launch {
+            val res = withContext(Dispatchers.Default) {
+                try {
+                    System.gc()
+                    val bytes = fileOf(id, KIND_TABLE).readBytes()
+                    val tv = TableView(TablePlot.build(Table.parse(bytes, rowNumbers)), e.name, rowNumbers)
+                    val text = if (tv.plottable == 0) TextView.build(bytes) else null
+                    Result.success(tv to text)
+                } catch (ex: OutOfMemoryError) {
+                    Result.failure(TableException("this file is too large for this phone's memory"))
+                } catch (ex: Throwable) {
+                    Result.failure(ex)
+                }
+            }
+            decodeId = null
+            if (currentId == id) loading = null
+            res.onSuccess { (tv, text) ->
+                tableView = tv
+                tableText = text
+                tableViewId = id
+                tableMode = if (tv.plottable == 0) "text" else "plot"
+                tableVisible = loadTableVisible(tv)
+                update(id) { it.copy(status = "Ready") }
+            }.onFailure { ex ->
+                if (currentId == id) loadError = "Can't open ${e.name}: ${friendly(ex)}"
+                update(id) { it.copy(status = "Error", error = friendly(ex)) }
+            }
+        }
+    }
+
+    /** Show the open table as plots or as text. */
+    fun setTableMode(mode: String) {
+        if (mode == "text" && tableText == null) {
+            val id = tableViewId ?: return
+            viewModelScope.launch {
+                val tv = withContext(Dispatchers.IO) {
+                    try {
+                        TextView.build(fileOf(id, KIND_TABLE).readBytes())
+                    } catch (e: Throwable) {
+                        null
+                    }
+                }
+                if (tableViewId != id) return@launch
+                if (tv == null) message = "Couldn't show it as text." else {
+                    tableText = tv
+                    tableMode = "text"
+                }
+            }
+            return
+        }
+        tableMode = mode
+    }
+
+    /** Plot the open table against row numbers (on) or its dates (off). */
+    fun setTableRowNumbers(on: Boolean) {
+        val e = currentEntry() ?: return
+        if (e.isTable) openTable(e, on)
+    }
+
+    private fun loadTableVisible(tv: TableView): Set<String> {
+        val saved = prefs.getString("tcols_" + tv.signature, null) ?: return tv.defaultVisible
+        return saved.split(",").filter { it in tv.series }.toSet()
+    }
+
+    fun setTableChannel(key: String, on: Boolean) {
+        val tv = tableView ?: return
+        tableVisible = if (on) tableVisible + key else tableVisible - key
+        prefs.edit().putString("tcols_" + tv.signature, tableVisible.joinToString(",")).apply()
+    }
+
+    /** Stop reading a file that is no longer wanted. */
+    private fun stopDecode() {
+        decodeJob?.cancel()
+        decodeJob = null
+        decodeId?.let { old -> update(old) { if (it.status == "Loading…") it.copy(status = "") else it } }
+        decodeId = null
     }
 
     fun closeFile() {
@@ -630,6 +935,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         prefs.edit().putString("export_fmt", o.fmt).putBoolean("export_timing", o.timing).putBoolean("export_watson", o.watson).apply()
+        val ssuIds = o.ids.filter { id -> entries.any { it.id == id && !it.isTable } }
+        if (ssuIds.isEmpty()) {
+            message = "There are no .ssu files to export."
+            return
+        }
+        val o = o.copy(ids = ssuIds)
         val cancel = AtomicBoolean(false)
         exportCancel = cancel
         exportProgress.value = ExportProgress(0, o.ids.size, "", "Starting…", 0f)
@@ -745,8 +1056,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     companion object {
+        val TABLE_EXT = listOf(".txt", ".csv", ".tsv", ".tab", ".log", ".dat", ".prn", ".asc")
+        val EXCEL_EXT = listOf(".xlsx", ".xlsm", ".xls", ".ods", ".numbers")
+
         fun friendly(e: Throwable): String = when (e) {
             is SsuException -> e.message ?: "can't read this file"
+            is TableException -> e.message ?: "can't read this file"
             is java.io.IOException -> "could not read or write a file (${e.message})"
             else -> "${e.javaClass.simpleName}: ${e.message}"
         }
