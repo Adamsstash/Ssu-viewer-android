@@ -363,7 +363,9 @@ class PlotRenderer(private val unit: Float) {
     class Ticks(val step: Long, val values: List<Double>)
 
     private val steps = longArrayOf(1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 10800, 21600,
-        43200, 86400, 172800, 604800, 1209600, 2419200, 7862400, 15724800, 31449600)
+        43200, 86400, 172800, 604800, 1209600, 2419200, 7862400, 15724800, 31449600,
+        // years, for tables with stray dates years away from the rest
+        2L * 31536000, 5L * 31536000, 10L * 31536000, 20L * 31536000, 50L * 31536000)
 
     fun timeTicks(startMs: Double, endMs: Double, width: Float, clock: Clock): Ticks {
         val lo = startMs / 1000.0

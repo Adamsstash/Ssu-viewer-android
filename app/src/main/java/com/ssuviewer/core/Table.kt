@@ -725,8 +725,9 @@ class Table(
                 }
             }
             for (k in 0 until width) {
-                // "𝘨" (maths italic g) and similar from tool software
-                unitList[k] = unitList[k].replace("𝘨", "g").replace("𝑔", "g")
+                // Tool software writes units like "𝘨" (a maths italic g); NFKC turns those into plain letters.
+                unitList[k] = java.text.Normalizer.normalize(unitList[k], java.text.Normalizer.Form.NFKC)
+                names[k] = java.text.Normalizer.normalize(names[k], java.text.Normalizer.Form.NFKC)
             }
             // make names unique
             val seenNames = HashMap<String, Int>()
