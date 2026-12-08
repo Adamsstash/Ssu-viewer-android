@@ -7,7 +7,7 @@ Plots and exports Innova SMART-4 battery logs (`.ssu` snapshot files) on an Andr
 - **Plot:** stacked, time-linked plots. Pinch to zoom, drag to pan, double-tap to fit, tap to read every channel at that moment, long-press and drag to scrub. Pick channels, jump to a session, switch times between local and UTC.
 - **Export CSV:** full CSV (every sample, a number in every cell), summary CSV (one row per charge-log record) and, optionally, Watson's exact layout. The files are byte-for-byte the same as the Windows program's.
 - **Post-run evaluation:** select a run by tapping its start and end, drag the edges to adjust it, and get the pass/fail verdict, the checks, the run summary and a PDF report.
-- **Thresholds:** protected by an admin password. The thresholds file has the same format as on Windows (`%APPDATA%\SSU Viewer\thresholds.json`), so it can be copied between the PC and the phone.
+- **Thresholds:** set on the phone, with no password. The thresholds file has the same format as on Windows (`%APPDATA%\SSU Viewer\thresholds.json`), so it can be copied between the PC and the phone. A file brought over from the PC keeps the PC's admin password, so it still works when copied back.
 
 ## Install
 

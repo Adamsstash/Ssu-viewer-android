@@ -86,7 +86,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -107,12 +106,10 @@ private val Blue = Color(0xFF1D5FA8)
 private val Grey = Color(0xFF5F6368)
 private val Red = Color(0xFFC5221F)
 
-/** Which thresholds dialog is open. */
+/** Whether the thresholds editor is open, and the rules it starts with. */
 private sealed class Thr {
     object None : Thr()
-    data class Password(val attempt: Int) : Thr()
-    data class Create(val intro: String, val forChange: Boolean) : Thr()
-    data class Editor(val rules: List<Rule>, val newPassword: String?) : Thr()
+    data class Editor(val rules: List<Rule>) : Thr()
 }
 
 @Composable
@@ -186,13 +183,12 @@ fun SsuApp(vm: AppViewModel) {
             vm.store.load()
             vm.storeChanged()
             thr = when (vm.store.state) {
-                ThresholdStore.State.OK -> Thr.Password(1)
-                ThresholdStore.State.MISSING -> Thr.Create(
-                    "Create an admin password. Only someone with this password can change the post-run thresholds on this phone.", false)
-                ThresholdStore.State.TAMPERED -> Thr.Create(
-                    "The thresholds file was changed outside SSU Viewer, so it can't be trusted. Create a new admin password and set the thresholds again.", false)
-                ThresholdStore.State.UNREADABLE -> Thr.Create(
-                    "The thresholds file couldn't be read. Create a new admin password and set the thresholds again.", false)
+                ThresholdStore.State.OK -> Thr.Editor(vm.store.rules)
+                ThresholdStore.State.MISSING -> Thr.Editor(EvalDefs.DEFAULT_RULES)
+                else -> {
+                    vm.message = "The thresholds file couldn't be used, so these are the starting values."
+                    Thr.Editor(EvalDefs.DEFAULT_RULES)
+                }
             }
         }
 
@@ -303,29 +299,8 @@ fun SsuApp(vm: AppViewModel) {
         // ---------------- thresholds ----------------
         when (val t = thr) {
             is Thr.None -> {}
-            is Thr.Password -> PasswordDialog(t.attempt,
+            is Thr.Editor -> ThresholdsEditor(vm, t.rules,
                 onCancel = { thr = Thr.None },
-                check = { pw -> vm.checkPassword(pw) },
-                onResult = { ok ->
-                    thr = if (ok) Thr.Editor(vm.store.rules, null)
-                    else if (t.attempt >= 3) Thr.None else Thr.Password(t.attempt + 1)
-                    if (!ok) vm.message = "That password isn't right."
-                })
-            is Thr.Create -> NewPasswordDialog(
-                title = if (t.forChange) "Change admin password" else "Create admin password",
-                intro = t.intro,
-                onCancel = { thr = if (t.forChange) Thr.Editor(editorRules ?: vm.store.rules, editorPw) else Thr.None },
-                onOk = { pw ->
-                    thr = if (t.forChange) Thr.Editor(editorRules ?: vm.store.rules, pw)
-                    else Thr.Editor(EvalDefs.DEFAULT_RULES, pw)
-                })
-            is Thr.Editor -> ThresholdsEditor(vm, t.rules, t.newPassword,
-                onCancel = { thr = Thr.None },
-                onChangePassword = { current ->
-                    editorRules = current
-                    editorPw = t.newPassword
-                    thr = Thr.Create("The new password takes effect when you tap Save.", true)
-                },
                 onImport = { importThr.launch(arrayOf("*/*")) },
                 onExportFile = { exportThr.launch("thresholds.json") },
                 onSaved = {
@@ -336,10 +311,6 @@ fun SsuApp(vm: AppViewModel) {
         }
     }
 }
-
-// The rules being edited, kept while the change-password dialog is open.
-private var editorRules: List<Rule>? = null
-private var editorPw: String? = null
 
 fun openUri(ctx: Context, uri: Uri, mime: String) {
     try {
@@ -1077,70 +1048,6 @@ private fun Check(text: String, checked: Boolean, onChange: (Boolean) -> Unit) {
 // Thresholds
 // ---------------------------------------------------------------------------
 
-@Composable
-private fun PasswordDialog(attempt: Int, onCancel: () -> Unit, check: suspend (String) -> Boolean, onResult: (Boolean) -> Unit) {
-    var pw by remember(attempt) { mutableStateOf("") }
-    var busy by remember { mutableStateOf(false) }
-    val scope = rememberCoroutineScope()
-    AlertDialog(
-        onDismissRequest = { if (!busy) onCancel() },
-        title = { Text("Thresholds are locked") },
-        text = {
-            Column {
-                if (attempt > 1) Text("Try again (attempt $attempt of 3).", color = Red, fontSize = 13.sp)
-                OutlinedTextField(value = pw, onValueChange = { pw = it }, label = { Text("Admin password") }, singleLine = true,
-                    visualTransformation = PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password), enabled = !busy)
-                if (busy) LinearProgressIndicator(modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
-            }
-        },
-        confirmButton = {
-            TextButton(enabled = !busy && pw.isNotEmpty(), onClick = {
-                busy = true
-                scope.launch {
-                    val ok = check(pw)
-                    busy = false
-                    onResult(ok)
-                }
-            }) { Text("OK") }
-        },
-        dismissButton = { TextButton(enabled = !busy, onClick = onCancel) { Text("Cancel") } },
-    )
-}
-
-@Composable
-private fun NewPasswordDialog(title: String, intro: String, onCancel: () -> Unit, onOk: (String) -> Unit) {
-    var p1 by remember { mutableStateOf("") }
-    var p2 by remember { mutableStateOf("") }
-    var error by remember { mutableStateOf<String?>(null) }
-    AlertDialog(
-        onDismissRequest = onCancel,
-        title = { Text(title) },
-        text = {
-            Column {
-                Text(intro, fontSize = 14.sp)
-                Spacer(Modifier.height(8.dp))
-                OutlinedTextField(value = p1, onValueChange = { p1 = it }, label = { Text("New admin password") }, singleLine = true,
-                    visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password))
-                OutlinedTextField(value = p2, onValueChange = { p2 = it }, label = { Text("Type it again") }, singleLine = true,
-                    visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password))
-                error?.let { Text(it, color = Red, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp)) }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = {
-                error = when {
-                    p1.length < 4 -> "Use at least 4 characters."
-                    p1 != p2 -> "The two passwords don't match."
-                    else -> null
-                }
-                if (error == null) onOk(p1)
-            }) { Text("OK") }
-        },
-        dismissButton = { TextButton(onClick = onCancel) { Text("Cancel") } },
-    )
-}
-
 private class RuleEdit(channel: String, threshold: String, mode: String, limit: String) {
     var channel by mutableStateOf(channel)
     var threshold by mutableStateOf(threshold)
@@ -1155,9 +1062,8 @@ private class RuleEdit(channel: String, threshold: String, mode: String, limit: 
 private fun parseNum(s: String): Double? = s.trim().replace(',', '.').toDoubleOrNull()
 
 @Composable
-private fun ThresholdsEditor(vm: AppViewModel, initial: List<Rule>, newPassword: String?, onCancel: () -> Unit,
-                             onChangePassword: (List<Rule>) -> Unit, onImport: () -> Unit, onExportFile: () -> Unit,
-                             onSaved: () -> Unit) {
+private fun ThresholdsEditor(vm: AppViewModel, initial: List<Rule>, onCancel: () -> Unit,
+                             onImport: () -> Unit, onExportFile: () -> Unit, onSaved: () -> Unit) {
     val rows = remember { mutableStateListOf<RuleEdit>().apply { addAll(initial.map { RuleEdit.of(it) }) } }
     var error by remember { mutableStateOf<String?>(null) }
     var saving by remember { mutableStateOf(false) }
@@ -1192,7 +1098,7 @@ private fun ThresholdsEditor(vm: AppViewModel, initial: List<Rule>, newPassword:
                             val rules = collect() ?: return@TextButton
                             saving = true
                             scope.launch {
-                                val err = vm.saveThresholds(rules, newPassword)
+                                val err = vm.saveThresholds(rules)
                                 saving = false
                                 if (err != null) error = err else onSaved()
                             }
@@ -1215,15 +1121,9 @@ private fun ThresholdsEditor(vm: AppViewModel, initial: List<Rule>, newPassword:
                             Text("Restore defaults")
                         }
                     }
-                    TextButton(onClick = {
-                        val rules = collect() ?: return@TextButton
-                        onChangePassword(rules)
-                    }) {
-                        Text("Change password…")
-                    }
                     HorizontalDivider(Modifier.padding(vertical = 6.dp))
                     Text("Same thresholds as on a PC", fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                    Text("Import SSU Viewer's thresholds.json from a PC (in %APPDATA%\\SSU Viewer). It brings the PC's admin password with it.",
+                    Text("Import SSU Viewer's thresholds.json from a PC (in %APPDATA%\\SSU Viewer).",
                         fontSize = 12.sp, color = Grey)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         TextButton(onClick = onImport) { Text("Import from PC file…") }
@@ -1239,9 +1139,8 @@ private fun ThresholdsEditor(vm: AppViewModel, initial: List<Rule>, newPassword:
                             "$u by ${st.updatedBy ?: "?"}"
                         }
                     } ?: "never"
-                    Text("Stored on this phone. Last changed: $changed.", fontSize = 12.sp, color = Grey)
-                    Text("Forgot the password? Clear SSU Viewer's storage in Android's app settings and set the thresholds up again.",
-                        fontSize = 12.sp, color = Grey, modifier = Modifier.padding(bottom = 24.dp))
+                    Text("Stored on this phone. Last changed: $changed.", fontSize = 12.sp, color = Grey,
+                        modifier = Modifier.padding(bottom = 24.dp))
                 }
             }
         }

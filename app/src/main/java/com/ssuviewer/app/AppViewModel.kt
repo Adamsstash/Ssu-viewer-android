@@ -842,11 +842,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         return if (!n.isNullOrBlank()) n else "${Build.MANUFACTURER} ${Build.MODEL}".trim()
     }
 
-    suspend fun checkPassword(pw: String): Boolean = withContext(Dispatchers.Default) { store.checkPassword(pw) }
-
-    suspend fun saveThresholds(rules: List<Rule>, newPassword: String?): String? = withContext(Dispatchers.Default) {
+    suspend fun saveThresholds(rules: List<Rule>): String? = withContext(Dispatchers.Default) {
         try {
-            store.save(rules, newPassword, deviceName())
+            store.save(rules, deviceName())
             null
         } catch (e: Exception) {
             "Couldn't save the thresholds: ${e.message}"
@@ -857,8 +855,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         try {
             val text = ctx.contentResolver.openInputStream(uri)?.use { it.readBytes().toString(Charsets.UTF_8) } ?: ""
             when (store.import(text)) {
-                ThresholdStore.State.OK -> "Imported ${store.rules.size} check${if (store.rules.size == 1) "" else "s"}. " +
-                    "Changing them now needs the admin password from the PC."
+                ThresholdStore.State.OK -> "Imported ${store.rules.size} check${if (store.rules.size == 1) "" else "s"}."
                 ThresholdStore.State.TAMPERED -> "That file was changed outside SSU Viewer, so it can't be used."
                 else -> "That isn't an SSU Viewer thresholds file."
             }

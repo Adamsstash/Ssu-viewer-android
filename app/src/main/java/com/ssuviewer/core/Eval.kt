@@ -5,7 +5,6 @@ import java.math.BigDecimal
 import java.math.MathContext
 import java.math.RoundingMode
 import java.security.MessageDigest
-import java.security.SecureRandom
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 
@@ -315,33 +314,16 @@ class ThresholdStore(val file: File) {
             return
         }
         rules = cleanRules(body["rules"])
+        // The phone doesn't ask for a password. A PC file's password is kept, so the file still opens on the PC.
         @Suppress("UNCHECKED_CAST")
         pw = body["password"] as? Map<String, Any?>
         updated = body["updated"] as? String
         updatedBy = body["updated_by"] as? String
-        state = if (pw != null) State.OK else State.UNREADABLE
+        state = State.OK
     }
 
-    fun checkPassword(password: String): Boolean {
-        val p = pw ?: return false
-        return try {
-            val salt = hex(p["salt"] as String)
-            val iters = Json.num(p["iterations"]).toInt()
-            val digest = Pbkdf2.sha256(password.toByteArray(Charsets.UTF_8), salt, iters, 32)
-            MessageDigest.isEqual(toHex(digest).toByteArray(), (p["hash"] as String).toByteArray())
-        } catch (e: Exception) {
-            false
-        }
-    }
-
-    /** Save rules, setting a new password first when given. updatedBy: who made the change. */
-    fun save(newRules: List<Rule>, newPassword: String?, updatedByName: String) {
-        if (newPassword != null) {
-            val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
-            pw = linkedMapOf("salt" to toHex(salt), "iterations" to Json.Num("200000"),
-                "hash" to toHex(Pbkdf2.sha256(newPassword.toByteArray(Charsets.UTF_8), salt, 200_000, 32)))
-        }
-        val p = pw ?: throw IllegalStateException("an admin password is needed before thresholds can be saved")
+    /** Save rules. updatedBy: who made the change. */
+    fun save(newRules: List<Rule>, updatedByName: String) {
         val now = java.time.LocalDateTime.now().withNano(0).toString().let { if (it.length == 16) "$it:00" else it }
         val body = linkedMapOf<String, Any?>(
             "version" to Json.Num("1"),
@@ -349,10 +331,10 @@ class ThresholdStore(val file: File) {
                 linkedMapOf("channel" to r.channel, "threshold" to Json.Num(Json.pyFloat(r.threshold)),
                     "mode" to r.mode, "limit" to Json.Num(Json.pyFloat(r.limit)))
             },
-            "password" to p,
             "updated" to now,
             "updated_by" to updatedByName,
         )
+        pw?.let { body["password"] = it }
         file.parentFile?.mkdirs()
         val tmp = File(file.path + ".tmp")
         tmp.writeText(Json.pretty(linkedMapOf("body" to body, "check" to checkValue(body))) , Charsets.UTF_8)
@@ -417,33 +399,6 @@ class ThresholdStore(val file: File) {
             return sb.toString()
         }
 
-        fun hex(s: String): ByteArray = ByteArray(s.length / 2) { s.substring(2 * it, 2 * it + 2).toInt(16).toByte() }
-    }
-}
-
-object Pbkdf2 {
-    fun sha256(password: ByteArray, salt: ByteArray, iterations: Int, length: Int): ByteArray {
-        val mac = Mac.getInstance("HmacSHA256")
-        // SecretKeySpec refuses an empty key; HMAC pads keys with zeros, so one zero byte is the same key
-        mac.init(SecretKeySpec(if (password.isEmpty()) ByteArray(1) else password, "HmacSHA256"))
-        val out = ByteArray(length)
-        var block = 1
-        var pos = 0
-        while (pos < length) {
-            mac.update(salt)
-            mac.update(byteArrayOf((block ushr 24).toByte(), (block ushr 16).toByte(), (block ushr 8).toByte(), block.toByte()))
-            var u = mac.doFinal()
-            val t = u.copyOf()
-            for (i in 1 until iterations) {
-                u = mac.doFinal(u)
-                for (j in t.indices) t[j] = (t[j].toInt() xor u[j].toInt()).toByte()
-            }
-            val n = minOf(t.size, length - pos)
-            System.arraycopy(t, 0, out, pos, n)
-            pos += n
-            block++
-        }
-        return out
     }
 }
 
