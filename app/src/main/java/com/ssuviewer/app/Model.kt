@@ -302,3 +302,97 @@ class TableView(val plot: TablePlot, val name: String, val rowNumbers: Boolean) 
     /** Same columns, same choice of what to show. */
     val signature: String = Integer.toHexString(meta.names.joinToString("|").hashCode())
 }
+
+/**
+ * One file in a plot of several files. Series are as loaded: .ssu times are exact;
+ * .txt/.csv times are as written in the file (read as the phone's local time when combined).
+ */
+class CombinedFile(
+    val id: String,
+    val name: String,
+    /** Short name shown on each of its plots. */
+    val tag: String,
+    val isTable: Boolean,
+    val order: List<String>,
+    val original: Map<String, PlotSeries>,
+    val defaultKeys: List<String>,
+    /** The main period, in seconds, before any conversion. */
+    val fitMin: Double,
+    val fitMax: Double,
+)
+
+/** Several files on one time axis. shifts: seconds added to each file's times, to line up clocks. */
+class CombinedData(val files: List<CombinedFile>, val shifts: List<Long>) : PlotData {
+    override val series = LinkedHashMap<String, PlotSeries>()
+    override val order: List<String>
+    override val tMin: Double
+    override val tMax: Double
+    override val fitMin: Double
+    override val fitMax: Double
+
+    init {
+        val rules = java.time.ZoneId.systemDefault().rules
+        val offsets = HashMap<Long, Long>()
+        /** Thousandths "as written" (read as UTC) -> real time, reading them as this phone's local time. */
+        fun localToEpochMs(ms: Long): Long {
+            val hour = Math.floorDiv(ms, 3_600_000L)
+            val off = offsets.getOrPut(hour) {
+                val ldt = java.time.LocalDateTime.ofEpochSecond(hour * 3600, 0, java.time.ZoneOffset.UTC)
+                rules.getOffset(ldt).totalSeconds * 1000L
+            }
+            return ms - off
+        }
+        val keys = ArrayList<String>()
+        var lo = Double.POSITIVE_INFINITY
+        var hi = Double.NEGATIVE_INFINITY
+        var flo = Double.POSITIVE_INFINITY
+        var fhi = Double.NEGATIVE_INFINITY
+        for ((fi, f) in files.withIndex()) {
+            val shiftMs = shifts.getOrElse(fi) { 0L } * 1000L
+            val done = java.util.IdentityHashMap<LongArray, LongArray>()
+            fun convert(t: LongArray): LongArray = done.getOrPut(t) {
+                if (!f.isTable && shiftMs == 0L) t else {
+                    val out = LongArray(t.size)
+                    var prev = Long.MIN_VALUE
+                    for (i in t.indices) {
+                        var x = (if (f.isTable) localToEpochMs(t[i]) else t[i]) + shiftMs
+                        if (x < prev) x = prev          // the hour that doesn't exist when clocks go forward
+                        out[i] = x
+                        prev = x
+                    }
+                    out
+                }
+            }
+            for (k in f.order) {
+                val s = f.original[k] ?: continue
+                val key = "$fi|$k"
+                val t = convert(s.t)
+                series[key] = PlotSeries(key, "${s.name} · ${f.tag}", s.unit, s.color, t, s.v)
+                keys.add(key)
+                if (t.isNotEmpty()) {
+                    lo = minOf(lo, t[0] / 1000.0)
+                    hi = maxOf(hi, t[t.size - 1] / 1000.0)
+                }
+            }
+            val a = Math.round(f.fitMin * 1000.0)
+            val b = Math.round(f.fitMax * 1000.0)
+            flo = minOf(flo, ((if (f.isTable) localToEpochMs(a) else a) + shiftMs) / 1000.0)
+            fhi = maxOf(fhi, ((if (f.isTable) localToEpochMs(b) else b) + shiftMs) / 1000.0)
+        }
+        order = keys
+        if (lo > hi) { lo = 0.0; hi = 1.0 }
+        if (hi <= lo) hi = lo + 1.0
+        if (flo > fhi || flo.isInfinite()) { flo = lo; fhi = hi }
+        if (fhi <= flo) { flo -= 30; fhi += 30 }
+        tMin = lo
+        tMax = hi
+        fitMin = flo
+        fitMax = fhi
+    }
+
+    override val xKind get() = XKind.TIME
+    override val fixedClock get() = false
+    override val xName get() = "Time"
+    override val bars get() = false
+    override fun cursorText(ms: Double, utc: Boolean): String = Clock(utc).fmt(ms / 1000.0)
+}

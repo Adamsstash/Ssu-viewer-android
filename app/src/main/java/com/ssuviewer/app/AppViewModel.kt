@@ -26,6 +26,7 @@ import com.ssuviewer.core.TablePlot
 import com.ssuviewer.core.TextLines
 import com.ssuviewer.core.TextView
 import com.ssuviewer.core.ThresholdStore
+import com.ssuviewer.core.XKind
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -122,6 +123,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var tableMode by mutableStateOf("plot"); private set
     var tableVisible by mutableStateOf<Set<String>>(emptySet()); private set
     private var tableViewId: String? = null
+
+    // several files plotted together
+    var combined by mutableStateOf<CombinedData?>(null); private set
+    var combinedVisible by mutableStateOf<Set<String>>(emptySet()); private set
+    /** The files being plotted together; null when that view isn't open. */
+    var combinedIds by mutableStateOf<List<String>?>(null); private set
+    private var combinedFiles: List<CombinedFile> = emptyList()
+    private var combinedShifts: List<Long> = emptyList()
+    private var combinedJob: Job? = null
 
     /** A message that needs reading, shown in a dialog: (title, text). */
     var notice by mutableStateOf<Pair<String, String>?>(null)
@@ -588,6 +598,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     // ---------------- opening a file ----------------
     fun open(id: String) {
         val e = entries.firstOrNull { it.id == id } ?: return
+        if (combinedIds != null) closeCombined()
         currentId = id
         clearRunState()
         if (e.isTable) {
@@ -733,6 +744,111 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val tv = tableView ?: return
         tableVisible = if (on) tableVisible + key else tableVisible - key
         prefs.edit().putString("tcols_" + tv.signature, tableVisible.joinToString(",")).apply()
+    }
+
+    // ---------------- several files on one time axis ----------------
+    private fun tagOf(name: String): String {
+        val stem = name.substringBeforeLast('.')
+        return if (stem.length > 18) stem.substring(0, 17) + "…" else stem
+    }
+
+    /** Plot the given files together: stacked plots sharing one time axis. */
+    fun plotTogether(ids: List<String>) {
+        val picked = ids.mapNotNull { id -> entries.firstOrNull { it.id == id } }
+        if (picked.size < 2) {
+            message = "Check the boxes next to two or more files, then tap Plot."
+            return
+        }
+        currentId = null
+        clearRunState()
+        stopDecode()
+        // several files can take a lot of memory: let the single-file views go first
+        view = null
+        viewId = null
+        dropTable()
+        entries.filter { it.status == "Ready" }.forEach { o -> update(o.id) { it.copy(status = "") } }
+        combined = null
+        combinedFiles = emptyList()
+        combinedIds = picked.map { it.id }
+        loadError = null
+        loading = "Reading ${picked.size} files…"
+        val ssuVisible = visible
+        combinedJob?.cancel()
+        combinedJob = viewModelScope.launch {
+            val left = ArrayList<String>()
+            val res = withContext(Dispatchers.Default) {
+                try {
+                    System.gc()
+                    val files = ArrayList<CombinedFile>()
+                    for (e in picked) {
+                        if (e.isTable) {
+                            val tv = TableView(TablePlot.build(Table.parse(fileOf(e).readBytes())), e.name, false)
+                            if (tv.xKind != XKind.TIME || tv.series.isEmpty()) {
+                                left += e.name
+                                continue
+                            }
+                            files += CombinedFile(e.id, e.name, tagOf(e.name), true, tv.order, tv.series,
+                                tv.order.filter { it in tv.defaultVisible }.take(3), tv.plot.fitMin, tv.plot.fitMax)
+                        } else {
+                            val v = ViewData.build(fileOf(e).readBytes())
+                            files += CombinedFile(e.id, e.name, tagOf(e.name), false, v.order, v.series,
+                                v.order.filter { it in ssuVisible }.take(4), v.tMin, v.tMax)
+                        }
+                    }
+                    Result.success(files)
+                } catch (ex: OutOfMemoryError) {
+                    Result.failure(SsuException("those files need more memory than this phone has; try fewer at a time"))
+                } catch (ex: Throwable) {
+                    Result.failure(ex)
+                }
+            }
+            if (combinedIds == null) return@launch      // closed meanwhile
+            loading = null
+            res.onSuccess { files ->
+                if (files.size < 1) {
+                    loadError = "None of those files have dates and times to plot against."
+                    return@onSuccess
+                }
+                combinedFiles = files
+                combinedShifts = List(files.size) { 0L }
+                combined = CombinedData(files, combinedShifts)
+                combinedVisible = files.withIndex().flatMap { (i, f) -> f.defaultKeys.map { "$i|$it" } }.toSet()
+                if (left.isNotEmpty()) {
+                    message = "Left out ${left.joinToString(", ")}: no dates and times to line up with the other files."
+                }
+            }.onFailure { ex ->
+                loadError = "Couldn't plot them together: ${friendly(ex)}"
+            }
+        }
+    }
+
+    fun closeCombined() {
+        combinedJob?.cancel()
+        combinedJob = null
+        combined = null
+        combinedFiles = emptyList()
+        combinedIds = null
+        loading = null
+        loadError = null
+    }
+
+    fun setCombinedChannel(key: String, on: Boolean) {
+        combinedVisible = if (on) combinedVisible + key else combinedVisible - key
+    }
+
+    fun combinedShift(index: Int): Long = combinedShifts.getOrElse(index) { 0L }
+
+    /** Move one file's times by delta seconds (null: back to none), to line up clocks. */
+    fun shiftCombined(index: Int, delta: Long?) {
+        val files = combinedFiles
+        if (index !in files.indices) return
+        val shifts = combinedShifts.toMutableList()
+        shifts[index] = if (delta == null) 0L else shifts[index] + delta
+        combinedShifts = shifts
+        viewModelScope.launch {
+            val d = withContext(Dispatchers.Default) { CombinedData(files, shifts) }
+            if (combinedFiles === files && combinedShifts === shifts) combined = d
+        }
     }
 
     /** Stop reading a file that is no longer wanted. */

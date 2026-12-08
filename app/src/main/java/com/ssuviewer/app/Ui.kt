@@ -211,11 +211,15 @@ fun SsuApp(vm: AppViewModel) {
         }
 
         val inViewer = vm.currentId != null
-        BackHandler(enabled = inViewer) {
-            if (vm.pickStage > 0) vm.cancelPick() else vm.closeFile()
+        val inCombined = vm.combinedIds != null
+        BackHandler(enabled = inViewer || inCombined) {
+            if (inCombined) vm.closeCombined()
+            else if (vm.pickStage > 0) vm.cancelPick() else vm.closeFile()
         }
 
-        if (inViewer && vm.currentEntry()?.isTable == true) {
+        if (inCombined) {
+            CombinedViewerScreen(vm, snackbar)
+        } else if (inViewer && vm.currentEntry()?.isTable == true) {
             TableViewerScreen(vm, snackbar)
         } else if (inViewer) {
             ViewerScreen(vm, snackbar,
@@ -349,12 +353,16 @@ private fun FilesScreen(vm: AppViewModel, snackbar: SnackbarHostState, onAddFile
     var confirmRemoveAll by remember { mutableStateOf(false) }
     val entries = vm.entries
     val nChecked = entries.count { it.checked && !it.isTable }
+    val nCheckedAll = entries.count { it.checked }
     val anySsu = entries.any { !it.isTable }
     Scaffold(
         topBar = {
             TopAppBar(
                 title = { Text(APP_NAME) },
                 actions = {
+                    if (nCheckedAll >= 2) {
+                        TextButton(onClick = { vm.plotTogether(entries.filter { it.checked }.map { it.id }) }) { Text("Plot ($nCheckedAll)") }
+                    }
                     TextButton(onClick = onExport, enabled = anySsu) {
                         Text(if (nChecked > 0) "Export ($nChecked)" else "Export")
                     }
@@ -362,6 +370,10 @@ private fun FilesScreen(vm: AppViewModel, snackbar: SnackbarHostState, onAddFile
                         IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, contentDescription = "More") }
                         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                             DropdownMenuItem(text = { Text("Add folder…") }, onClick = { menu = false; onAddFolder() })
+                            DropdownMenuItem(text = { Text("Plot checked files together") }, onClick = {
+                                menu = false
+                                vm.plotTogether(entries.filter { it.checked }.map { it.id })
+                            })
                             DropdownMenuItem(text = { Text("Thresholds…") }, onClick = { menu = false; onThresholds() })
                             DropdownMenuItem(text = { Text(if (vm.utc) "Times: UTC (switch to local)" else "Times: local (switch to UTC)") },
                                 onClick = { menu = false; vm.setUtcMode(!vm.utc) })
@@ -791,6 +803,151 @@ private fun TableViewerScreen(vm: AppViewModel, snackbar: SnackbarHostState) {
 
     if (showInfo) TableInfoDialog(vm, onDismiss = { showInfo = false })
     if (showChannels && tv != null) TableColumnsDialog(vm, tv, onDismiss = { showChannels = false })
+}
+
+// ---------------------------------------------------------------------------
+// Several files on one time axis
+// ---------------------------------------------------------------------------
+
+@Composable
+private fun CombinedViewerScreen(vm: AppViewModel, snackbar: SnackbarHostState) {
+    val d = vm.combined
+    val ids = vm.combinedIds.orEmpty()
+    var menu by remember { mutableStateOf(false) }
+    var showColumns by remember { mutableStateOf(false) }
+    var showShift by remember { mutableStateOf(false) }
+    var cursorText by remember { mutableStateOf("") }
+    val plot = remember { arrayOfNulls<PlotView>(1) }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                navigationIcon = {
+                    IconButton(onClick = { vm.closeCombined() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
+                },
+                title = {
+                    Column {
+                        Text("Plotted together", maxLines = 1, fontSize = 18.sp)
+                        val names = d?.files?.joinToString(", ") { it.tag } ?: "${ids.size} files"
+                        Text(names, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 12.sp, color = Grey)
+                    }
+                },
+                actions = {
+                    Box {
+                        IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, contentDescription = "More") }
+                        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                            DropdownMenuItem(text = { Text("Columns…") }, onClick = { menu = false; showColumns = true }, enabled = d != null)
+                            DropdownMenuItem(text = { Text("Fit all") }, onClick = { menu = false; plot[0]?.fitAll() }, enabled = d != null)
+                            DropdownMenuItem(text = { Text("Line up the clocks…") }, onClick = { menu = false; showShift = true }, enabled = d != null)
+                            HorizontalDivider()
+                            DropdownMenuItem(text = { Text(if (vm.utc) "Times: UTC (switch to local)" else "Times: local (switch to UTC)") },
+                                onClick = { menu = false; vm.setUtcMode(!vm.utc) })
+                        }
+                    }
+                },
+            )
+        },
+        snackbarHost = { SnackbarHost(snackbar) },
+    ) { pad ->
+        Column(Modifier.padding(pad).fillMaxSize()) {
+            when {
+                vm.loading != null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        CircularProgressIndicator()
+                        Spacer(Modifier.height(12.dp))
+                        Text(vm.loading ?: "", color = Grey)
+                    }
+                }
+                vm.loadError != null -> Text(vm.loadError ?: "", color = Red, modifier = Modifier.padding(24.dp))
+                d == null -> {}
+                else -> {
+                    Text(if (cursorText.isNotEmpty()) cursorText else "Pinch to zoom · drag to pan · tap to read values · double-tap to fit",
+                        fontSize = 13.sp, fontWeight = if (cursorText.isNotEmpty()) FontWeight.SemiBold else FontWeight.Normal,
+                        color = Color(0xFF202124), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp))
+                    val visible = vm.combinedVisible
+                    if (visible.isEmpty()) {
+                        Text("Nothing is switched on. Tap ⋮ › Columns… to pick what to plot from each file.", color = Grey,
+                            modifier = Modifier.padding(24.dp))
+                    } else {
+                        val utc = vm.utc
+                        AndroidView(
+                            modifier = Modifier.fillMaxSize(),
+                            factory = { c ->
+                                PlotView(c).also { pv ->
+                                    plot[0] = pv
+                                    pv.onCursor = { s -> cursorText = s }
+                                }
+                            },
+                            update = { pv ->
+                                pv.setData(d, keepView = true)
+                                pv.state.visible = visible.toList()
+                                pv.state.utc = utc
+                                pv.state.rules = emptyList()
+                                pv.refresh()
+                                if (pv.state.cursorMs != null) cursorText = pv.cursorText()
+                            },
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (showColumns && d != null) {
+        AlertDialog(
+            onDismissRequest = { showColumns = false },
+            title = { Text("Columns") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    for ((i, f) in d.files.withIndex()) {
+                        Text(f.name, fontWeight = FontWeight.Bold, fontSize = 14.sp, modifier = Modifier.padding(top = if (i == 0) 0.dp else 12.dp))
+                        for (k in f.order) {
+                            val s = f.original[k] ?: continue
+                            val key = "$i|$k"
+                            val on = key in vm.combinedVisible
+                            Row(Modifier.fillMaxWidth().clickable { vm.setCombinedChannel(key, !on) }, verticalAlignment = Alignment.CenterVertically) {
+                                Checkbox(checked = on, onCheckedChange = { vm.setCombinedChannel(key, it) })
+                                Text(s.name + if (s.unit.isNotEmpty()) " (${s.unit})" else "", color = Color(s.color), fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showColumns = false }) { Text("Done") } },
+        )
+    }
+    if (showShift && d != null) {
+        AlertDialog(
+            onDismissRequest = { showShift = false },
+            title = { Text("Line up the clocks") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Text("Move a file's times if its clock was off or set to another time zone. Times in .txt and .csv files " +
+                        "are read as this phone's local time.", fontSize = 13.sp, color = Color(0xFF3C4043))
+                    for ((i, f) in d.files.withIndex()) {
+                        val sh = vm.combinedShift(i)
+                        val a = Math.abs(sh)
+                        val shText = if (sh == 0L) "as recorded" else String.format(java.util.Locale.US, "%s%d h %02d min",
+                            if (sh > 0) "+" else "−", a / 3600, (a % 3600) / 60)
+                        Row(Modifier.fillMaxWidth().padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(f.name, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(shText, fontSize = 13.sp, color = if (sh == 0L) Grey else Blue)
+                            }
+                            if (sh != 0L) TextButton(onClick = { vm.shiftCombined(i, null) }) { Text("Reset") }
+                        }
+                        Row {
+                            for ((label, delta) in listOf("−1 h" to -3600L, "+1 h" to 3600L, "−1 min" to -60L, "+1 min" to 60L)) {
+                                TextButton(onClick = { vm.shiftCombined(i, delta) }, contentPadding = PaddingValues(horizontal = 8.dp)) { Text(label) }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showShift = false }) { Text("Done") } },
+        )
+    }
 }
 
 @Composable

@@ -491,10 +491,16 @@ class PlotView(context: Context) : View(context) {
 
     private var dataRef: PlotData? = null
 
-    fun setData(data: PlotData?) {
+    /** keepView: new data for the same plots (a file's times shifted): stay where the view is. */
+    fun setData(data: PlotData?, keepView: Boolean = false) {
         if (data === dataRef) return
+        val first = dataRef == null
         dataRef = data
         state.data = data
+        if (keepView && !first) {
+            invalidate()
+            return
+        }
         state.cursorMs = null
         scrollYpx = 0f
         fitAll()
