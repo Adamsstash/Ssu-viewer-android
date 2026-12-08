@@ -696,7 +696,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Show the open table as plots or as text. */
-    fun setTableMode(mode: String) {
+    fun showTableAs(mode: String) {
         if (mode == "text" && tableText == null) {
             val id = tableViewId ?: return
             viewModelScope.launch {

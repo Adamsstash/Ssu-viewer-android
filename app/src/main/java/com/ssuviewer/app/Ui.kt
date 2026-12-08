@@ -758,9 +758,9 @@ private fun TableViewerScreen(vm: AppViewModel, snackbar: SnackbarHostState) {
                                         onClick = { menu = false; vm.setTableRowNumbers(!tv.rowNumbers) })
                                 }
                                 HorizontalDivider()
-                                DropdownMenuItem(text = { Text("Show as text") }, onClick = { menu = false; vm.setTableMode("text") }, enabled = tv != null)
+                                DropdownMenuItem(text = { Text("Show as text") }, onClick = { menu = false; vm.showTableAs("text") }, enabled = tv != null)
                             } else {
-                                DropdownMenuItem(text = { Text("Show as plots") }, onClick = { menu = false; vm.setTableMode("plot") }, enabled = canPlot)
+                                DropdownMenuItem(text = { Text("Show as plots") }, onClick = { menu = false; vm.showTableAs("plot") }, enabled = canPlot)
                             }
                         }
                     }
