@@ -594,7 +594,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     // ---------------- export ----------------
-    fun setExportFolder(uri: Uri) {
+    fun useExportFolder(uri: Uri) {
         try {
             ctx.contentResolver.takePersistableUriPermission(uri,
                 android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION)

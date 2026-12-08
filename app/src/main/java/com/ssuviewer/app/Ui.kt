@@ -143,7 +143,7 @@ fun SsuApp(vm: AppViewModel) {
         }
         val chooseExportFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
             if (uri != null) {
-                vm.setExportFolder(uri)
+                vm.useExportFolder(uri)
                 pendingExport?.let { vm.startExport(it.copy(folder = uri)) }
             }
             pendingExport = null
