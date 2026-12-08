@@ -20,7 +20,7 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <!-- open a .ssu file from Files, Gmail, Drive... -->
+            <!-- open a .ssu file, or a .zip holding .ssu files, from Files, Gmail, Drive, WhatsApp... -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -31,8 +31,11 @@
                 <data android:mimeType="application/xml" />
                 <data android:mimeType="text/xml" />
                 <data android:mimeType="application/x-ssu" />
+                <data android:mimeType="application/zip" />
+                <data android:mimeType="application/x-zip" />
+                <data android:mimeType="application/x-zip-compressed" />
             </intent-filter>
-            <!-- "Share" a .ssu file to SSU Viewer -->
+            <!-- "Share" .ssu files or zips to SSU Viewer (WhatsApp, email...) -->
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
                 <action android:name="android.intent.action.SEND_MULTIPLE" />

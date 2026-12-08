@@ -2,7 +2,7 @@
 
 Plots and exports Innova SMART-4 battery logs (`.ssu` snapshot files) on an Android phone. It does what SSU Viewer for Windows does:
 
-- **Open files:** add `.ssu` files from the phone, Google Drive or email, or a whole folder; or share a `.ssu` file to SSU Viewer from another app.
+- **Open files:** add `.ssu` files from the phone, Google Drive or email, or a whole folder; or share `.ssu` files to SSU Viewer from another app. Zips work too (for example tool downloads sent on WhatsApp): every `.ssu` inside is added, subfolders and zips inside zips included, and the other files are skipped.
 - **Plot:** stacked, time-linked plots. Pinch to zoom, drag to pan, double-tap to fit, tap to read every channel at that moment, long-press and drag to scrub. Pick channels, jump to a session, switch times between local and UTC.
 - **Export CSV:** full CSV (every sample, a number in every cell), summary CSV (one row per charge-log record) and, optionally, Watson's exact layout. The files are byte-for-byte the same as the Windows program's.
 - **Post-run evaluation:** select a run by tapping its start and end, drag the edges to adjust it, and get the pass/fail verdict, the checks, the run summary and a PDF report.

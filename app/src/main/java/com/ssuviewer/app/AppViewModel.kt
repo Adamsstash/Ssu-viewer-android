@@ -143,52 +143,173 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         } ?: uri.lastPathSegment?.substringAfterLast('/')
     }
 
-    /** Add files. fromPicker: skip names that don't end in .ssu (like the desktop does). */
+    private class AddCounts {
+        var added = 0
+        var already = 0
+        var skipped = 0
+        var failed = 0
+        var fromZips = 0
+        var zipOthers = 0
+        val zipNames = ArrayList<String>()
+        val zipErrors = ArrayList<String>()
+    }
+
+    /** Add one file that is already copied into the app's folder as [dest]. */
+    private fun addCopied(name: String, dest: File, c: AddCounts) {
+        val size = dest.length()
+        if (size == 0L) {
+            dest.delete()
+            c.failed++
+            return
+        }
+        if (entries.any { it.name == name && it.size == size }) {
+            dest.delete()
+            c.already++
+            return
+        }
+        val id = dest.name.removeSuffix(".ssu")
+        entries = entries + Entry(id, name, size)
+        c.added++
+        readHeader(id)
+    }
+
+    private fun looksLikeZip(uri: Uri): Boolean = try {
+        ctx.contentResolver.openInputStream(uri)?.use { inp ->
+            val b = ByteArray(4)
+            inp.read(b) == 4 && b[0] == 'P'.code.toByte() && b[1] == 'K'.code.toByte() && b[2] == 3.toByte() && b[3] == 4.toByte()
+        } ?: false
+    } catch (e: Exception) {
+        false
+    }
+
+    /** Every .ssu file inside a zip (subfolders and zips inside zips too). Returns (name, copied file). */
+    private fun extractZip(uri: Uri, c: AddCounts): List<Pair<String, File>> {
+        val out = ArrayList<Pair<String, File>>()
+        fun walk(zin: java.util.zip.ZipInputStream, depth: Int) {
+            while (true) {
+                val e = zin.nextEntry ?: break
+                if (e.isDirectory) continue
+                val path = e.name.replace('\\', '/')
+                val base = path.substringAfterLast('/')
+                val lower = base.lowercase()
+                if (path.startsWith("__MACOSX/") || base.startsWith("._") || base.isEmpty()) continue
+                when {
+                    lower.endsWith(".ssu") -> {
+                        val dest = fileOf(UUID.randomUUID().toString())
+                        var n = 0L
+                        dest.outputStream().use { o ->
+                            val buf = ByteArray(1 shl 16)
+                            while (true) {
+                                val r = zin.read(buf)
+                                if (r < 0) break
+                                n += r
+                                if (n > 512L * 1024 * 1024) throw java.io.IOException("$base is too large")
+                                o.write(buf, 0, r)
+                            }
+                        }
+                        out.add(base to dest)
+                    }
+                    lower.endsWith(".zip") && depth < 4 -> {
+                        // a zip inside the zip: read it without closing the outer one
+                        val inner = java.util.zip.ZipInputStream(object : java.io.FilterInputStream(zin) {
+                            override fun close() {}
+                        })
+                        walk(inner, depth + 1)
+                    }
+                    else -> c.zipOthers++
+                }
+            }
+        }
+        // Zips made on Windows can have names that aren't UTF-8: then read it again with the old DOS code page.
+        val charsets = ArrayList<java.nio.charset.Charset>()
+        charsets.add(Charsets.UTF_8)
+        try {
+            charsets.add(charset("IBM437"))
+        } catch (e: Exception) {
+            // not available on this phone
+        }
+        val before = c.zipOthers
+        var lastError: Exception? = null
+        for (cs in charsets) {
+            out.forEach { it.second.delete() }
+            out.clear()
+            c.zipOthers = before
+            try {
+                ctx.contentResolver.openInputStream(uri)?.use { raw ->
+                    walk(java.util.zip.ZipInputStream(java.io.BufferedInputStream(raw, 1 shl 16), cs), 0)
+                } ?: throw java.io.IOException("couldn't open it")
+                return out
+            } catch (e: IllegalArgumentException) {
+                lastError = e
+            } catch (e: Exception) {
+                out.forEach { it.second.delete() }
+                throw e
+            }
+        }
+        out.forEach { it.second.delete() }
+        throw java.io.IOException("the file names in it couldn't be read (${lastError?.message})")
+    }
+
+    /** Add files: .ssu files, and zips holding .ssu files (WhatsApp, email...).
+     *  fromPicker: skip other names that don't end in .ssu (like the desktop does). */
     fun addUris(uris: List<Uri>, fromPicker: Boolean) {
         if (uris.isEmpty()) return
         viewModelScope.launch {
-            var added = 0
-            var already = 0
-            var skipped = 0
-            var failed = 0
-            var firstNew: String? = null
+            val c = AddCounts()
             for (uri in uris) {
                 val name = withContext(Dispatchers.IO) { displayName(uri) } ?: "file.ssu"
-                if (fromPicker && !name.lowercase().endsWith(".ssu")) {
-                    skipped++
+                val lower = name.lowercase()
+                val zip = lower.endsWith(".zip") || (!lower.endsWith(".ssu") && withContext(Dispatchers.IO) { looksLikeZip(uri) })
+                if (zip) {
+                    val res = withContext(Dispatchers.IO) {
+                        try {
+                            Result.success(extractZip(uri, c))
+                        } catch (e: Throwable) {
+                            Result.failure(e)
+                        }
+                    }
+                    res.onSuccess { found ->
+                        c.zipNames += name
+                        for ((n, f) in found) {
+                            val was = c.added
+                            addCopied(n, f, c)
+                            if (c.added > was) c.fromZips++
+                        }
+                    }.onFailure { e ->
+                        c.zipErrors += "$name: ${friendly(e)}"
+                    }
                     continue
                 }
-                val id = UUID.randomUUID().toString()
-                val dest = fileOf(id)
-                val size = withContext(Dispatchers.IO) {
+                if (fromPicker && !lower.endsWith(".ssu")) {
+                    c.skipped++
+                    continue
+                }
+                val dest = fileOf(UUID.randomUUID().toString())
+                val ok = withContext(Dispatchers.IO) {
                     try {
                         ctx.contentResolver.openInputStream(uri)?.use { inp -> dest.outputStream().use { inp.copyTo(it, 1 shl 16) } }
-                        dest.length()
+                        dest.exists()
                     } catch (e: Exception) {
                         dest.delete()
-                        -1L
+                        false
                     }
                 }
-                if (size < 0) {
-                    failed++
+                if (!ok) {
+                    c.failed++
                     continue
                 }
-                if (entries.any { it.name == name && it.size == size }) {
-                    dest.delete()
-                    already++
-                    continue
-                }
-                entries = entries + Entry(id, name, size)
-                if (firstNew == null) firstNew = id
-                added++
-                readHeader(id)
+                addCopied(name, dest, c)
             }
             saveIndex()
             val parts = ArrayList<String>()
-            parts += "Added $added file${if (added == 1) "" else "s"}."
-            if (already > 0) parts += "$already already in the list."
-            if (skipped > 0) parts += if (skipped == 1) "Skipped 1 item that isn't a .ssu file." else "Skipped $skipped items that aren't .ssu files."
-            if (failed > 0) parts += "$failed couldn't be read."
+            parts += "Added ${c.added} file${if (c.added == 1) "" else "s"}" +
+                (if (c.zipNames.isNotEmpty()) " (${c.fromZips} from ${if (c.zipNames.size == 1) c.zipNames[0] else "${c.zipNames.size} zip files"})" else "") + "."
+            if (c.already > 0) parts += "${c.already} already in the list."
+            if (c.zipOthers > 0) parts += "Skipped ${c.zipOthers} other file${if (c.zipOthers == 1) "" else "s"} in the zip."
+            if (c.skipped > 0) parts += if (c.skipped == 1) "Skipped 1 item that isn't a .ssu or .zip file." else "Skipped ${c.skipped} items that aren't .ssu or .zip files."
+            if (c.failed > 0) parts += "${c.failed} couldn't be read."
+            for (z in c.zipErrors) parts += "Couldn't open $z."
+            if (c.zipNames.isNotEmpty() && c.added == 0 && c.already == 0) parts += "No .ssu files were in it."
             message = parts.joinToString(" ")
         }
     }

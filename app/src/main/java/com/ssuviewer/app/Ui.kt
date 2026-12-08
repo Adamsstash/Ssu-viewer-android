@@ -400,7 +400,7 @@ private fun FilesScreen(vm: AppViewModel, snackbar: SnackbarHostState, onAddFile
             ) {
                 Text("Open battery snapshots", fontSize = 22.sp, color = Color(0xFF3C4043), textAlign = TextAlign.Center)
                 Spacer(Modifier.height(8.dp))
-                Text("Add .ssu files from your phone, Google Drive or email. You can also share a .ssu file to SSU Viewer from another app.",
+                Text("Add .ssu files, or zips of tool downloads, from your phone, Google Drive, email or WhatsApp. You can also share them to SSU Viewer from another app.",
                     color = Color(0xFF80868B), textAlign = TextAlign.Center)
                 Spacer(Modifier.height(20.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
