@@ -197,9 +197,28 @@ def view(uri_name, mime):
 def snack(ns=None):
     """Text of the snackbar, if one is showing."""
     for t in texts(ns):
-        if t.startswith(("Added", "Skipped", "Couldn't", "No .ssu", "Thresholds saved", "That password", "Saved", "Wrote")):
+        if t.startswith(("Added", "Skipped", "Couldn't", "No .ssu", "Thresholds saved", "That password", "Saved", "Wrote",
+                         "That file is", "Those ", "There are no")):
             return t
     return None
+
+
+def table_ready(ns):
+    busy = any((x["text"] or "").startswith("Reading ") for x in ns)
+    hint = any((x["text"] or "").startswith(("Pinch to zoom",)) or "rows have dates far" in (x["text"] or "") for x in ns)
+    text_mode = find("File info", True, ns) is not None and any("  " in (x["text"] or "") for x in ns)
+    return not busy and (hint or text_mode)
+
+
+def open_from_list(name, timeout=60):
+    for _ in range(6):
+        n = find(name)
+        if n:
+            tap_xy(*center(n), pause=1.5)
+            return wait_until(table_ready, timeout, "%s to open" % name)
+        sh("input swipe %d %d %d %d 400" % (W // 2, int(H * 0.75), W // 2, int(H * 0.35)))
+        time.sleep(1)
+    raise RuntimeError("%s isn't in the list" % name)
 
 
 def plot_area(ns):
@@ -207,7 +226,8 @@ def plot_area(ns):
     hint = None
     for n in ns:
         t = n["text"]
-        if t and (t.startswith(("Pinch to zoom", "Tap the START", "Now tap the END", "Drag the shaded")) or "·" in t and ":" in t):
+        if t and (t.startswith(("Pinch to zoom", "Tap the START", "Now tap the END", "Drag the shaded")) or "rows have dates far" in t
+                  or "·" in t and ":" in t or t.startswith("Row ")):
             if n["y0"] > 150:
                 hint = n
                 break
@@ -562,10 +582,14 @@ def s_export():
     notes["export_files"] = hashes
 
 
+def on_list(ns):
+    return find("SSU Viewer", True, ns) is not None and find("Back", True, ns) is None
+
+
 @step("back to the list")
 def s_back():
     tap("Back")
-    wait_for("Add files", 10)
+    wait_until(on_list, 10, "the file list")
     shot("files_list")
 
 
@@ -618,7 +642,7 @@ def s_big():
 
 @step("remove a file and check them all")
 def s_list_ops():
-    wait_for("Add files", 10)
+    wait_until(on_list, 10, "the file list")
     tap("More")
     tap("Check all")
     shot("all_checked")
@@ -641,6 +665,180 @@ def s_restart():
     time.sleep(2)
     notes["list_after_restart"] = [t for t in texts() if t.lower().endswith(".ssu")]
     shot("after_restart")
+
+
+@step("start a clean list")
+def s_clean():
+    wait_until(on_list, 15, "the file list")
+    tap("More")
+    tap("Remove all")
+    wait_for("Remove all files?", 5)
+    shot("remove_all_confirm")
+    n = [x for x in nodes() if (x["text"] or "") == "Remove all"]
+    tap_xy(*center(n[-1]), pause=1.5)
+    wait_for("Open battery snapshots", 10)
+
+
+@step("open a tool download zip with .txt files")
+def s_tool_zip():
+    for f in ["Post_Run_Test.zip", "nothing.zip", "decoded.csv"]:
+        adb("push", os.path.join(FIX, f), "/data/local/tmp/" + f)
+        sh("cat /data/local/tmp/%s | run-as %s sh -c 'cat > cache/reports/%s'" % (f, PKG, f))
+    view("Post_Run_Test.zip", "application/zip")
+    wait_for("Batt0001.txt", 30)
+    time.sleep(1)
+    ns = nodes()
+    notes["tool_zip_message"] = snack(ns)
+    notes["tool_zip_list"] = [t for t in texts(ns) if t.lower().endswith((".txt", ".csv", ".ssu"))]
+    log("  message:", notes["tool_zip_message"])
+    shot("tool_zip_list")
+    time.sleep(3)
+    shot("tool_zip_list_rows")
+
+
+@step("plot a tool .txt file")
+def s_batt():
+    open_from_list("Batt0001.txt")
+    time.sleep(1.5)
+    shot("batt_plot")
+    ns = nodes()
+    x0, y0, x1, y1 = plot_area(ns)
+    tap_xy(W // 2, y0 + 140, pause=1.5)
+    notes["batt_cursor"] = next((t for t in texts() if "/2026" in t and ":" in t), None)
+    shot("batt_cursor")
+    tap("More")
+    shot("batt_menu")
+    tap("Show all dates", pause=1.5)
+    shot("batt_all_dates")
+    tap("More")
+    tap("Fit all")
+    tap("More")
+    tap("Plot against row numbers", pause=1)
+    wait_until(table_ready, 30, "row numbers")
+    time.sleep(1)
+    shot("batt_rows")
+    tap("More")
+    tap("Plot against the dates", pause=1)
+    wait_until(table_ready, 30, "dates again")
+
+
+@step("table columns and info")
+def s_table_dialogs():
+    tap("More")
+    tap("Columns…")
+    shot("batt_columns")
+    tap("Done")
+    tap("File info")
+    time.sleep(1)
+    shot("batt_info")
+    tap("Close")
+
+
+@step("a table as text")
+def s_table_text():
+    tap("More")
+    tap("Show as text", pause=2)
+    wait_for("Record#", 15, exact=False)
+    shot("batt_text")
+    tap("More")
+    tap("Show as plots", pause=1.5)
+    wait_until(table_ready, 20, "the plots again")
+    tap("Back")
+    wait_until(on_list, 10, "the file list")
+
+
+@step("time-at-temperature bars")
+def s_temp():
+    open_from_list("Temp0001.txt")
+    time.sleep(1.5)
+    ns = nodes()
+    x0, y0, x1, y1 = plot_area(ns)
+    tap_xy(int(W * 0.6), y0 + 200, pause=1.5)
+    notes["temp_cursor"] = next((t for t in texts() if t.startswith("Row ")), None)
+    shot("temp_bars")
+    tap("Back")
+    wait_until(on_list, 10, "the file list")
+
+
+@step("events file shows as text")
+def s_evnt():
+    open_from_list("Evnt0001.txt")
+    time.sleep(1.5)
+    shot("evnt_text")
+    tap("Back")
+    wait_until(on_list, 10, "the file list")
+
+
+@step("shock and vibration, gamma")
+def s_shvb():
+    open_from_list("ShVb0001.txt")
+    time.sleep(1.5)
+    shot("shvb_plot")
+    tap("Back")
+    wait_until(on_list, 10, "the file list")
+    open_from_list("Gama0001.txt")
+    time.sleep(1.5)
+    shot("gama_plot")
+    tap("Back")
+    wait_until(on_list, 10, "the file list")
+
+
+@step("one shared .csv opens straight away")
+def s_csv():
+    view("decoded.csv", "text/csv")
+    wait_until(table_ready, 40, "decoded.csv to open")
+    time.sleep(1.5)
+    shot("csv_plot")
+    tap("File info")
+    time.sleep(1)
+    shot("csv_info")
+    tap("Close")
+    tap("Back")
+    wait_until(on_list, 10, "the file list")
+
+
+@step("a zip with nothing to open")
+def s_nothing():
+    view("nothing.zip", "application/zip")
+    n = wait_for("Nothing to open", 30)
+    notes["nothing_dialog"] = [t for t in texts() if len(t) > 30]
+    shot("nothing_dialog")
+    tap("OK")
+
+
+@step("a big CSV (600,000 rows)")
+def s_big_csv():
+    import random
+    path = os.path.join(OUT, "..", "big.csv")
+    with open(path, "w") as f:
+        f.write("Date/Time,Elapsed (s),Battery Voltage (V),Current (mA),Max Current (mA),Temp (°C),Shock XY (g),Shock Z (g),"
+                "Vibration XY (g),Vibration Z (g),Average Current (mA),Min Battery Voltage (V),Average Battery Voltage (V),Num Shocks Z\n")
+        t0 = 1774567534
+        rnd = random.Random(3)
+        v = 28.0
+        for i in range(600000):
+            t = time.gmtime(t0 + i)
+            v = min(29.0, max(25.0, v + rnd.choice((-0.003, 0, 0.003))))
+            f.write("%02d/%02d/%04d %02d:%02d:%02d,%d,%.3f,%.3f,%.3f,%d,%d,%d,%.1f,%.1f,%.3f,%.3f,%.3f,%d\n" % (
+                t.tm_mon, t.tm_mday, t.tm_year, t.tm_hour, t.tm_min, t.tm_sec, i, v, 200 + rnd.random() * 30, 230 + rnd.random() * 40,
+                60 + i // 20000, rnd.randint(0, 9), rnd.randint(0, 5), rnd.random() * 3, rnd.random() * 2, 210.0, v - 0.2, v - 0.1, 0))
+    log("  big.csv", os.path.getsize(path), "bytes")
+    adb("push", path, "/data/local/tmp/big.csv", timeout=300)
+    sh("cat /data/local/tmp/big.csv | run-as %s sh -c 'cat > cache/reports/big.csv'" % PKG, timeout=300)
+    t0 = time.time()
+    view("big.csv", "text/csv")
+    wait_until(table_ready, 240, "big.csv to open")
+    notes["big_csv_seconds"] = round(time.time() - t0, 1)
+    time.sleep(2)
+    shot("big_csv")
+    mem = sh("dumpsys meminfo " + PKG)
+    with open(os.path.join(OUT, "meminfo_big_csv.txt"), "w") as f:
+        f.write(mem)
+    m = re.search(r"TOTAL PSS:\s+(\d+)", mem) or re.search(r"TOTAL\s+(\d+)", mem)
+    notes["big_csv_total_pss_kb"] = int(m.group(1)) if m else None
+    tap("Back")
+    wait_until(on_list, 10, "the file list")
+    shot("final_list")
 
 
 def main():
