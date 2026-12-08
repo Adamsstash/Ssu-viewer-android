@@ -817,10 +817,61 @@ def s_big_csv():
     shot("final_list")
 
 
+def check_file(name):
+    """Tick the box on the file's row in the list."""
+    ns = nodes()
+    n = find(name, True, ns)
+    if n is None:
+        raise RuntimeError("%s isn't on screen" % name)
+    cy = (n["y0"] + n["y1"]) // 2
+    boxes = [b for b in ns if b["cls"] == "android.widget.CheckBox"]
+    if boxes:
+        b = min(boxes, key=lambda b: abs((b["y0"] + b["y1"]) // 2 - cy))
+        tap_xy(*center(b), pause=0.8)
+    else:
+        tap_xy(int(W * 0.07), cy + 30, pause=0.8)
+
+
+@step("plot three files together")
+def s_together():
+    wait_until(on_list, 10, "the file list")
+    for name in ["Batt0001.txt", "Gama0001.txt", "BM-7.ssu"]:
+        check_file(name)
+    shot("three_checked")
+    tap("Plot (3)", pause=2)
+    wait_for("Plotted together", 15)
+    wait_until(lambda ns: find("Pinch to zoom", False, ns) is not None, 120, "the plots")
+    time.sleep(2)
+    shot("together")
+    ns = nodes()
+    x0, y0, x1, y1 = plot_area(ns)
+    tap_xy(W // 2, y0 + 140, pause=1.5)
+    notes["together_cursor"] = next((t for t in texts() if "/2026" in t and ":" in t), None)
+    shot("together_cursor")
+    tap("More")
+    tap("Columns…")
+    time.sleep(1)
+    shot("together_columns")
+    tap("Done")
+    tap("More")
+    tap("Line up the clocks…")
+    time.sleep(1)
+    plus = [n for n in nodes() if (n["text"] or "") == "+1 h"]
+    if not plus:
+        raise RuntimeError("no +1 h button")
+    tap_xy(*center(plus[0]), pause=2)
+    notes["shift_text"] = next((t for t in texts() if t.startswith("+1 h")), None) or [t for t in texts() if " h " in t]
+    shot("together_shift")
+    tap("Done", pause=1.5)
+    shot("together_shifted")
+    tap("Back")
+    wait_until(on_list, 10, "the file list")
+
+
 QUICK = ["install and set up", "first launch", "open a .ssu file from another app", "open the file and show the plots",
          "select a run", "share the PDF report", "set up thresholds (no password)", "results with thresholds",
          "thresholds open again without a password", "rotate the phone", "back to the list",
-         "start a clean list", "open a tool download zip with .txt files", "plot a tool .txt file", "one shared .csv opens straight away"]
+         "start a clean list", "open a tool download zip with .txt files", "plot a tool .txt file", "one shared .csv opens straight away", "plot three files together"]
 
 
 def main():
