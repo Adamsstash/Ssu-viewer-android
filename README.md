@@ -1,8 +1,9 @@
 # SSU Viewer for Android
 
-Plots and exports Innova SMART-4 battery logs (`.ssu` snapshot files) on an Android phone. It does what SSU Viewer for Windows does:
+Plots and exports Innova SMART-4 battery logs (`.ssu` snapshot files) on an Android phone, and plots `.txt` and `.csv` files such as tool memory exports. It does what SSU Viewer for Windows does:
 
-- **Open files:** add `.ssu` files from the phone, Google Drive or email, or a whole folder; or share `.ssu` files to SSU Viewer from another app. Zips work too (for example tool downloads sent on WhatsApp): every `.ssu` inside is added, subfolders and zips inside zips included, and the other files are skipped.
+- **Open files:** add `.ssu`, `.txt` and `.csv` files from the phone, Google Drive or email, or a whole folder; or share them to SSU Viewer from another app. Zips work too (for example tool downloads sent on WhatsApp): every `.ssu`, `.txt` and `.csv` file inside is added, subfolders and zips inside zips included, and the other files (like `.raw`) are skipped. A single shared file opens straight away.
+- **Text and CSV files:** every number column is plotted against the file's date/time column (or the row number when there isn't one). Title lines above the header, a units row, quoted CSV and dates like 01/01/2001 written by a tool whose clock wasn't set are handled. Files with nothing to plot, like event logs, show as text.
 - **Plot:** stacked, time-linked plots. Pinch to zoom, drag to pan, double-tap to fit, tap to read every channel at that moment, long-press and drag to scrub. Pick channels, jump to a session, switch times between local and UTC.
 - **Export CSV:** full CSV (every sample, a number in every cell), summary CSV (one row per charge-log record) and, optionally, Watson's exact layout. The files are byte-for-byte the same as the Windows program's.
 - **Post-run evaluation:** select a run by tapping its start and end, drag the edges to adjust it, and get the pass/fail verdict, the checks, the run summary and a PDF report.
@@ -26,5 +27,5 @@ To build it yourself instead: open the folder in Android Studio and choose **Bui
 
 ## Code
 
-- `app/src/main/java/com/ssuviewer/core/`: the decoder, CSV writers, evaluation and thresholds file. Plain Kotlin, ported line by line from `ssu_to_csv.py` and `run_eval.py`.
+- `app/src/main/java/com/ssuviewer/core/`: the decoder, CSV writers, evaluation and thresholds file (plain Kotlin, ported line by line from `ssu_to_csv.py` and `run_eval.py`), and `Table.kt`, the `.txt`/`.csv` reader.
 - `app/src/main/java/com/ssuviewer/app/`: the Android app (Jetpack Compose screens, the plot view, the PDF report).
