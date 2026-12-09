@@ -868,10 +868,115 @@ def s_together():
     wait_until(on_list, 10, "the file list")
 
 
+def edit_boxes(ns=None):
+    ns = nodes() if ns is None else ns
+    return [n for n in ns if n["cls"] == "android.widget.EditText"]
+
+
+def scroll_find(label, exact=True, tries=10, down=True):
+    for _ in range(tries):
+        n = find(label, exact)
+        if n:
+            return n
+        if down:
+            swipe_up()
+        else:
+            sh("input swipe %d %d %d %d 400" % (W // 2, int(H * 0.35), W // 2, int(H * 0.8)))
+            time.sleep(1.2)
+    raise RuntimeError("couldn't find %r" % label)
+
+
+def tap_found(n, pause=1.2):
+    tap_xy(*center(n), pause=pause)
+
+
+@step("custom plots: formula, overlay, X-Y, template")
+def s_custom():
+    wait_until(on_list, 10, "the file list")
+    tap("BM-7.ssu")
+    wait_until(viewer_ready, 90, "BM-7 to load")
+    tap("More")
+    tap("Custom plots…", pause=2)
+    wait_for("Custom plots", 10)
+    shot("custom_editor")
+    # a formula: Current ÷ 1000
+    tap_found(scroll_find("+ Formula"))
+    tap_found(scroll_find("Pick a trace…"))
+    tap("Current (mA)")
+    tap("÷", pause=0.8)
+    tap_found(scroll_find("Number"), pause=1)
+    chip = find("Number")
+    boxes = [b for b in edit_boxes() if b["y0"] > chip["y1"] - 5]
+    tap_found(boxes[0], pause=0.8)
+    type_text("1000")
+    hide_keyboard()
+    notes["formula_name"] = next((t for t in texts() if "1000" in t and "Current" in t), None)
+    shot("custom_formula")
+    # overlay the formula and Max Current on the first plot
+    scroll_find("Plots", down=False)
+    tap_found(find("Add traces"))
+    time.sleep(0.5)
+    tap_found(scroll_find("Max Current (mA)"), pause=0.6)
+    tap_found(scroll_find("Current ÷ 1000"), pause=0.6)
+    shot("custom_picker")
+    tap("Add")
+    # an X–Y plot: Battery Voltage against Temp
+    tap_found(scroll_find("+ X–Y plot"))
+    tap_found(scroll_find("Pick a trace…"))
+    tap("Temp (°C)")
+    xa = scroll_find("X axis:")
+    adds = [n for n in nodes() if (n["text"] or "") == "Add traces" and n["y0"] > xa["y1"]]
+    if not adds:
+        swipe_up()
+        xa = find("X axis:")
+        adds = [n for n in nodes() if (n["text"] or "") == "Add traces" and (xa is None or n["y0"] > xa["y1"])]
+    tap_found(adds[0])
+    tap_found(scroll_find("Battery Voltage (V)"), pause=0.6)
+    tap("Add")
+    shot("custom_xy_card")
+    # save it as a template
+    tap_found(scroll_find("Save as template…"))
+    box = edit_boxes()[0]
+    tap_found(box, pause=0.8)
+    type_text("Battery%scheck")
+    hide_keyboard()
+    tap("Save", pause=1.5)
+    notes["template_message"] = snack()
+    tap("Apply", pause=2)
+    wait_until(viewer_ready, 30, "the viewer")
+    time.sleep(1.5)
+    shot("custom_applied")
+    ns = nodes()
+    x0, y0, x1, y1 = plot_area(ns)
+    tap_xy(W // 2, y0 + 150, pause=1.5)
+    shot("custom_cursor")
+    sh("input swipe %d %d %d %d 500" % (W // 2, int(H * 0.75), W // 2, int(H * 0.3)))
+    time.sleep(1.2)
+    shot("custom_scrolled")
+    tap("Back")
+    wait_until(on_list, 10, "the file list")
+
+
+@step("templates from a .txt file")
+def s_templates():
+    open_from_list("Batt0001.txt")
+    tap("More")
+    tap("Custom plots…", pause=2)
+    tap_found(scroll_find("Use a template…"))
+    time.sleep(1)
+    notes["templates_listed"] = [t for t in texts() if "check" in t.lower()]
+    shot("templates_list")
+    tap("Close")
+    tap("Cancel")
+    tap("Back")
+    wait_until(on_list, 10, "the file list")
+
+
 QUICK = ["install and set up", "first launch", "open a .ssu file from another app", "open the file and show the plots",
          "select a run", "share the PDF report", "set up thresholds (no password)", "results with thresholds",
          "thresholds open again without a password", "rotate the phone", "back to the list",
-         "start a clean list", "open a tool download zip with .txt files", "plot a tool .txt file", "one shared .csv opens straight away", "plot three files together"]
+         "start a clean list", "open a tool download zip with .txt files", "plot a tool .txt file", "one shared .csv opens straight away", "plot three files together",
+         "custom plots: formula, overlay, X-Y, template", "templates from a .txt file"]
 
 
 def main():
