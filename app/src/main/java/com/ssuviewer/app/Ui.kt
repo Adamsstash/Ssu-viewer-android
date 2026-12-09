@@ -103,6 +103,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.content.FileProvider
 import com.ssuviewer.core.EvalDefs
 import com.ssuviewer.core.Rule
@@ -128,6 +129,24 @@ private val Disabled: Color @Composable @ReadOnlyComposable get() = LocalLook.cu
 @Composable
 @ReadOnlyComposable
 private fun traceColor(c: Int): Color = Color(LocalLook.current.trace(c))
+
+/**
+ * For dialogs that fill the screen: no grey band over the status bar (the dim behind the dialog showed there),
+ * and status bar icons that suit the look.
+ */
+@Composable
+private fun FullScreenWindow() {
+    val window = (LocalView.current.parent as? DialogWindowProvider)?.window
+    val dark = LocalLook.current.dark
+    SideEffect {
+        window ?: return@SideEffect
+        window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+        WindowCompat.getInsetsController(window, window.decorView).apply {
+            isAppearanceLightStatusBars = !dark
+            isAppearanceLightNavigationBars = !dark
+        }
+    }
+}
 
 /** Whether the thresholds editor is open, and the rules it starts with. */
 private sealed class Thr {
@@ -1357,6 +1376,7 @@ private fun ThresholdsEditor(vm: AppViewModel, initial: List<Rule>, onCancel: ()
     }
 
     Dialog(onDismissRequest = { if (!saving) onCancel() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        FullScreenWindow()
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
             Column(Modifier.fillMaxSize().imePadding()) {
                 TopAppBar(
@@ -1630,6 +1650,7 @@ private fun CustomPlotsEditor(vm: AppViewModel, data: PlotData, layoutKey: Strin
 
     val scroll = rememberScrollState()
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        FullScreenWindow()
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
             Column(Modifier.fillMaxSize().imePadding()) {
                 TopAppBar(
