@@ -886,13 +886,22 @@ def scroll_find(label, exact=True, tries=10, down=True):
     raise RuntimeError("couldn't find %r" % label)
 
 
+def to_list():
+    """Back out of dialogs and viewers to the file list."""
+    for _ in range(5):
+        if on_list(nodes()):
+            return
+        back(1.2)
+    wait_until(on_list, 10, "the file list")
+
+
 def tap_found(n, pause=1.2):
     tap_xy(*center(n), pause=pause)
 
 
 @step("custom plots: formula, overlay, X-Y, template")
 def s_custom():
-    wait_until(on_list, 10, "the file list")
+    to_list()
     tap("BM-7.ssu")
     wait_until(viewer_ready, 90, "BM-7 to load")
     tap("More")
@@ -905,8 +914,11 @@ def s_custom():
     tap("Current (mA)")
     tap("÷", pause=0.8)
     tap_found(scroll_find("Number"), pause=1)
+    swipe_up()           # the number box appears under the chip
     chip = find("Number")
-    boxes = [b for b in edit_boxes() if b["y0"] > chip["y1"] - 5]
+    boxes = [b for b in edit_boxes() if b["y0"] > chip["y1"] - 5 and b["y1"] < H - 150]
+    if not boxes:
+        raise RuntimeError("no number box on screen")
     tap_found(boxes[0], pause=0.8)
     type_text("1000")
     hide_keyboard()
@@ -959,6 +971,7 @@ def s_custom():
 
 @step("templates from a .txt file")
 def s_templates():
+    to_list()
     open_from_list("Batt0001.txt")
     tap("More")
     tap("Overlay & custom plots…", pause=2)
@@ -974,7 +987,7 @@ def s_templates():
 
 @step("appearance: dark and newspaper")
 def s_looks():
-    wait_until(on_list, 10, "the file list")
+    to_list()
     for label, tag in (("Dark", "dark"), ("Newspaper", "paper")):
         tap("More")
         tap("Appearance…", pause=1.5)
@@ -1006,12 +1019,8 @@ def s_looks():
     tap("Done")
 
 
-QUICK = ["install and set up", "first launch", "open a .ssu file from another app", "open the file and show the plots",
-         "select a run", "share the PDF report", "set up thresholds (no password)", "results with thresholds",
-         "thresholds open again without a password", "rotate the phone", "back to the list",
-         "start a clean list", "open a tool download zip with .txt files", "plot a tool .txt file", "one shared .csv opens straight away", "plot three files together",
-         "custom plots: formula, overlay, X-Y, template", "templates from a .txt file",
-         "appearance: dark and newspaper"]
+QUICK = ["install and set up", "first launch", "open a tool download zip with .txt files",
+         "custom plots: formula, overlay, X-Y, template", "templates from a .txt file", "appearance: dark and newspaper"]
 
 
 def main():
