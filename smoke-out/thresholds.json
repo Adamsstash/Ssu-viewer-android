@@ -1,0 +1,46 @@
+{
+  "body": {
+    "version": 1,
+    "rules": [
+      {
+        "channel": "SHOCK_XY",
+        "threshold": 55.0,
+        "mode": "count",
+        "limit": 10.0
+      },
+      {
+        "channel": "SHOCK_Z",
+        "threshold": 55.0,
+        "mode": "count",
+        "limit": 10.0
+      },
+      {
+        "channel": "VIBRATION_XY",
+        "threshold": 12.0,
+        "mode": "time",
+        "limit": 30.0
+      },
+      {
+        "channel": "VIBRATION_Z",
+        "threshold": 12.0,
+        "mode": "time",
+        "limit": 30.0
+      },
+      {
+        "channel": "TEMPERATURE",
+        "threshold": 150.0,
+        "mode": "count",
+        "limit": 1.0
+      },
+      {
+        "channel": "CURRENT_MAX",
+        "threshold": 3000.0,
+        "mode": "count",
+        "limit": 1.0
+      }
+    ],
+    "updated": "2026-12-09T22:56:33",
+    "updated_by": "sdk_gphone64_x86_64"
+  },
+  "check": "75d12a4395542fb3f0e4f6fdd0b3a3a2f5e89f6233cf2bb68138937010228eb6"
+}
