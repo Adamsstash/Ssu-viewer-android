@@ -133,6 +133,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private var combinedShifts: List<Long> = emptyList()
     private var combinedJob: Job? = null
 
+    // custom plots
+    /** Goes up whenever a layout changes, so the screens pick it up. */
+    var layoutTick by mutableStateOf(0); private set
+    private val layoutCache = HashMap<String, Layout?>()
+    private val templatesFile by lazy { File(ctx.filesDir, "plot_templates.json") }
+    /** Custom-plot templates, kept in the app. */
+    var templates by mutableStateOf<List<Template>>(emptyList()); private set
+    private var templatesLoaded = false
+
     /** A message that needs reading, shown in a dialog: (title, text). */
     var notice by mutableStateOf<Pair<String, String>?>(null)
 
@@ -851,6 +860,63 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    // ---------------- custom plots ----------------
+    /** Which layout applies to what's on screen: .ssu files share one, each kind of table has its own, plots of several files one. */
+    fun layoutContext(): String = when {
+        combinedIds != null -> "combined"
+        currentEntry()?.isTable == true -> "table:" + (tableView?.signature ?: "")
+        else -> "ssu"
+    }
+
+    fun layoutFor(key: String): Layout? = layoutCache.getOrPut(key) {
+        prefs.getString("layout_$key", null)?.let {
+            try {
+                Layouts.fromJson(JSONObject(it))
+            } catch (e: Exception) {
+                null
+            }
+        }
+    }
+
+    /** Use these custom plots on this kind of screen from now on; null: back to one trace per plot. */
+    fun setLayout(key: String, layout: Layout?) {
+        layoutCache[key] = layout
+        val ed = prefs.edit()
+        if (layout == null) ed.remove("layout_$key") else ed.putString("layout_$key", Layouts.toJson(layout).toString())
+        ed.apply()
+        layoutTick++
+    }
+
+    fun loadTemplates() {
+        if (templatesLoaded) return
+        templatesLoaded = true
+        templates = try {
+            if (templatesFile.exists()) Layouts.templatesFromJson(templatesFile.readText()) else emptyList()
+        } catch (e: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun writeTemplates() {
+        try {
+            templatesFile.writeText(Layouts.templatesToJson(templates))
+        } catch (e: Exception) {
+            message = "Couldn't save the templates: ${e.message}"
+        }
+    }
+
+    fun saveTemplate(name: String, layout: Layout) {
+        loadTemplates()
+        templates = (templates.filter { it.name != name } + Template(name, layout)).sortedBy { it.name.lowercase() }
+        writeTemplates()
+    }
+
+    fun deleteTemplate(name: String) {
+        loadTemplates()
+        templates = templates.filter { it.name != name }
+        writeTemplates()
+    }
+
     /** Stop reading a file that is no longer wanted. */
     private fun stopDecode() {
         decodeJob?.cancel()
@@ -1001,9 +1067,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val res = result ?: return@withContext "Select a run first."
         val e = currentEntry()
         try {
+            val panels = layoutFor("ssu")?.let { Layouts.resolve(it, v).panels }?.takeIf { it.isNotEmpty() }
             Report.write(out, ReportInput(
                 result = res, view = v, fileName = e?.name ?: "", clock = Clock(utc), store = store,
-                visible = visible, deviceName = deviceName(),
+                visible = visible, deviceName = deviceName(), panels = panels,
             ))
             null
         } catch (ex: Exception) {

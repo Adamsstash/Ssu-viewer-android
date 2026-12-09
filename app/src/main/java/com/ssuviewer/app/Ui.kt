@@ -39,6 +39,8 @@ import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -49,6 +51,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -76,6 +79,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -99,7 +103,9 @@ import com.ssuviewer.core.Rule
 import com.ssuviewer.core.ThresholdStore
 import com.ssuviewer.core.Verdicts
 import com.ssuviewer.core.XKind
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 private val Blue = Color(0xFF1D5FA8)
@@ -472,6 +478,9 @@ private fun ViewerScreen(vm: AppViewModel, snackbar: SnackbarHostState, onExport
     var menu by remember { mutableStateOf(false) }
     var showInfo by remember { mutableStateOf(false) }
     var showChannels by remember { mutableStateOf(false) }
+    var showCustom by remember { mutableStateOf(false) }
+    val layoutKey = "ssu"
+    val (layout, custom) = rememberCustomPlots(vm, layoutKey, v)
     var showResults by remember { mutableStateOf(false) }
     var sessionMenu by remember { mutableStateOf(false) }
     var sessionLabel by remember(v) { mutableStateOf("Whole log") }
@@ -505,7 +514,13 @@ private fun ViewerScreen(vm: AppViewModel, snackbar: SnackbarHostState, onExport
                     Box {
                         IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, contentDescription = "More") }
                         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                            DropdownMenuItem(text = { Text("Channels…") }, onClick = { menu = false; showChannels = true }, enabled = v != null)
+                            if (layout == null) {
+                                DropdownMenuItem(text = { Text("Channels…") }, onClick = { menu = false; showChannels = true }, enabled = v != null)
+                            }
+                            DropdownMenuItem(text = { Text("Custom plots…") }, onClick = { menu = false; showCustom = true }, enabled = v != null)
+                            if (layout != null) {
+                                DropdownMenuItem(text = { Text("One trace per plot") }, onClick = { menu = false; vm.setLayout(layoutKey, null) })
+                            }
                             DropdownMenuItem(text = { Text("Export this file…") }, onClick = { menu = false; onExport() })
                             DropdownMenuItem(text = { Text("Fit all") }, onClick = { menu = false; plot[0]?.fitAll(); sessionLabel = "Whole log" },
                                 enabled = v != null)
@@ -568,6 +583,7 @@ private fun ViewerScreen(vm: AppViewModel, snackbar: SnackbarHostState, onExport
                 vm.pickStage == 1 -> "Tap the START of the run on any plot."
                 vm.pickStage == 2 -> "Now tap the END of the run."
                 cursorText.isNotEmpty() -> cursorText
+                layout != null && custom != null && custom.panels.isEmpty() -> "Your custom plots don't match this file · ⋮ › Custom plots…"
                 vm.run != null -> "Drag the shaded area's edges to adjust the run."
                 else -> "Pinch to zoom · drag to pan · tap to read values · double-tap to fit"
             }
@@ -591,6 +607,7 @@ private fun ViewerScreen(vm: AppViewModel, snackbar: SnackbarHostState, onExport
                         val pickStage = vm.pickStage
                         @Suppress("UNUSED_VARIABLE") val sv = vm.storeVersion
                         val rules = vm.activeRules()
+                        val panels = custom?.panels?.takeIf { it.isNotEmpty() }
                         AndroidView(
                             modifier = Modifier.fillMaxSize(),
                             factory = { c ->
@@ -604,6 +621,7 @@ private fun ViewerScreen(vm: AppViewModel, snackbar: SnackbarHostState, onExport
                             update = { pv ->
                                 pv.setData(v)
                                 pv.state.visible = visible.toList()
+                                pv.state.panels = panels
                                 pv.state.utc = utc
                                 pv.state.rules = rules
                                 pv.state.runStart = run?.first
@@ -622,6 +640,9 @@ private fun ViewerScreen(vm: AppViewModel, snackbar: SnackbarHostState, onExport
 
     if (showInfo) InfoDialog(vm, onDismiss = { showInfo = false })
     if (showChannels && v != null) ChannelsDialog(vm, v, onDismiss = { showChannels = false })
+    if (showCustom && v != null) {
+        CustomPlotsEditor(vm, v, layoutKey, layout, v.order.filter { it in vm.visible }, onClose = { showCustom = false })
+    }
     if (showResults && result != null) {
         val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ModalBottomSheet(onDismissRequest = { showResults = false }, sheetState = sheet) {
@@ -710,6 +731,9 @@ private fun TableViewerScreen(vm: AppViewModel, snackbar: SnackbarHostState) {
     LaunchedEffect(tv) { cursorText = "" }
     val plot = remember { arrayOfNulls<PlotView>(1) }
     val textMode = vm.tableMode == "text" && vm.tableText != null
+    var showCustom by remember { mutableStateOf(false) }
+    val layoutKey = "table:" + (tv?.signature ?: "")
+    val (layout, custom) = rememberCustomPlots(vm, layoutKey, tv)
 
     Scaffold(
         topBar = {
@@ -730,7 +754,13 @@ private fun TableViewerScreen(vm: AppViewModel, snackbar: SnackbarHostState) {
                         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                             val canPlot = tv != null && tv.series.isNotEmpty()
                             if (!textMode) {
-                                DropdownMenuItem(text = { Text("Columns…") }, onClick = { menu = false; showChannels = true }, enabled = canPlot)
+                                if (layout == null) {
+                                    DropdownMenuItem(text = { Text("Columns…") }, onClick = { menu = false; showChannels = true }, enabled = canPlot)
+                                }
+                                DropdownMenuItem(text = { Text("Custom plots…") }, onClick = { menu = false; showCustom = true }, enabled = canPlot)
+                                if (layout != null) {
+                                    DropdownMenuItem(text = { Text("One trace per plot") }, onClick = { menu = false; vm.setLayout(layoutKey, null) })
+                                }
                                 DropdownMenuItem(text = { Text("Fit all") }, onClick = { menu = false; plot[0]?.fitAll() }, enabled = canPlot)
                                 if (tv != null && tv.plot.outside > 0) {
                                     DropdownMenuItem(text = { Text("Show all dates") }, onClick = { menu = false; plot[0]?.showEverything() })
@@ -768,6 +798,7 @@ private fun TableViewerScreen(vm: AppViewModel, snackbar: SnackbarHostState) {
                 else -> {
                     val hint = when {
                         cursorText.isNotEmpty() -> cursorText
+                        layout != null && custom != null && custom.panels.isEmpty() -> "Your custom plots don't match this file · ⋮ › Custom plots…"
                         tv.plot.outside > 0 && !tv.rowNumbers -> "${String.format(java.util.Locale.US, "%,d", tv.plot.outside)} rows have dates far from the rest · ⋮ › Show all dates"
                         else -> "Pinch to zoom · drag to pan · tap to read values · double-tap to fit"
                     }
@@ -775,7 +806,8 @@ private fun TableViewerScreen(vm: AppViewModel, snackbar: SnackbarHostState) {
                         color = Color(0xFF202124), maxLines = 1, overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp))
                     val visible = vm.tableVisible
-                    if (visible.isEmpty()) {
+                    val panels = custom?.panels?.takeIf { it.isNotEmpty() }
+                    if (visible.isEmpty() && panels == null) {
                         Text("No columns are switched on. Tap ⋮ › Columns… to pick some.", color = Grey, modifier = Modifier.padding(24.dp))
                     } else {
                         AndroidView(
@@ -789,6 +821,7 @@ private fun TableViewerScreen(vm: AppViewModel, snackbar: SnackbarHostState) {
                             update = { pv ->
                                 pv.setData(tv)
                                 pv.state.visible = visible.toList()
+                                pv.state.panels = panels
                                 pv.state.utc = true
                                 pv.state.rules = emptyList()
                                 pv.refresh()
@@ -803,6 +836,9 @@ private fun TableViewerScreen(vm: AppViewModel, snackbar: SnackbarHostState) {
 
     if (showInfo) TableInfoDialog(vm, onDismiss = { showInfo = false })
     if (showChannels && tv != null) TableColumnsDialog(vm, tv, onDismiss = { showChannels = false })
+    if (showCustom && tv != null) {
+        CustomPlotsEditor(vm, tv, layoutKey, layout, tv.order.filter { it in vm.tableVisible }, onClose = { showCustom = false })
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -816,8 +852,11 @@ private fun CombinedViewerScreen(vm: AppViewModel, snackbar: SnackbarHostState) 
     var menu by remember { mutableStateOf(false) }
     var showColumns by remember { mutableStateOf(false) }
     var showShift by remember { mutableStateOf(false) }
+    var showCustom by remember { mutableStateOf(false) }
     var cursorText by remember { mutableStateOf("") }
     val plot = remember { arrayOfNulls<PlotView>(1) }
+    val layoutKey = "combined"
+    val (layout, custom) = rememberCustomPlots(vm, layoutKey, d)
 
     Scaffold(
         topBar = {
@@ -836,7 +875,13 @@ private fun CombinedViewerScreen(vm: AppViewModel, snackbar: SnackbarHostState) 
                     Box {
                         IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, contentDescription = "More") }
                         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                            DropdownMenuItem(text = { Text("Columns…") }, onClick = { menu = false; showColumns = true }, enabled = d != null)
+                            if (layout == null) {
+                                DropdownMenuItem(text = { Text("Columns…") }, onClick = { menu = false; showColumns = true }, enabled = d != null)
+                            }
+                            DropdownMenuItem(text = { Text("Custom plots…") }, onClick = { menu = false; showCustom = true }, enabled = d != null)
+                            if (layout != null) {
+                                DropdownMenuItem(text = { Text("One trace per plot") }, onClick = { menu = false; vm.setLayout(layoutKey, null) })
+                            }
                             DropdownMenuItem(text = { Text("Fit all") }, onClick = { menu = false; plot[0]?.fitAll() }, enabled = d != null)
                             DropdownMenuItem(text = { Text("Line up the clocks…") }, onClick = { menu = false; showShift = true }, enabled = d != null)
                             HorizontalDivider()
@@ -861,12 +906,17 @@ private fun CombinedViewerScreen(vm: AppViewModel, snackbar: SnackbarHostState) 
                 vm.loadError != null -> Text(vm.loadError ?: "", color = Red, modifier = Modifier.padding(24.dp))
                 d == null -> {}
                 else -> {
-                    Text(if (cursorText.isNotEmpty()) cursorText else "Pinch to zoom · drag to pan · tap to read values · double-tap to fit",
+                    Text(when {
+                        cursorText.isNotEmpty() -> cursorText
+                        layout != null && custom != null && custom.panels.isEmpty() -> "Your custom plots don't match these files · ⋮ › Custom plots…"
+                        else -> "Pinch to zoom · drag to pan · tap to read values · double-tap to fit"
+                    },
                         fontSize = 13.sp, fontWeight = if (cursorText.isNotEmpty()) FontWeight.SemiBold else FontWeight.Normal,
                         color = Color(0xFF202124), maxLines = 1, overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp))
                     val visible = vm.combinedVisible
-                    if (visible.isEmpty()) {
+                    val panels = custom?.panels?.takeIf { it.isNotEmpty() }
+                    if (visible.isEmpty() && panels == null) {
                         Text("Nothing is switched on. Tap ⋮ › Columns… to pick what to plot from each file.", color = Grey,
                             modifier = Modifier.padding(24.dp))
                     } else {
@@ -882,6 +932,7 @@ private fun CombinedViewerScreen(vm: AppViewModel, snackbar: SnackbarHostState) 
                             update = { pv ->
                                 pv.setData(d, keepView = true)
                                 pv.state.visible = visible.toList()
+                                pv.state.panels = panels
                                 pv.state.utc = utc
                                 pv.state.rules = emptyList()
                                 pv.refresh()
@@ -916,6 +967,9 @@ private fun CombinedViewerScreen(vm: AppViewModel, snackbar: SnackbarHostState) 
             },
             confirmButton = { TextButton(onClick = { showColumns = false }) { Text("Done") } },
         )
+    }
+    if (showCustom && d != null) {
+        CustomPlotsEditor(vm, d, layoutKey, layout, d.order.filter { it in vm.combinedVisible }, onClose = { showCustom = false })
     }
     if (showShift && d != null) {
         AlertDialog(
@@ -1354,4 +1408,404 @@ private fun RuleCard(r: RuleEdit, onRemove: () -> Unit) {
             }
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// Custom plots: overlays, X–Y plots, formula traces and templates
+// ---------------------------------------------------------------------------
+
+/** This screen's custom plots (null when it shows one trace per plot), worked out for its data off the main thread. */
+@Composable
+private fun rememberCustomPlots(vm: AppViewModel, key: String, data: PlotData?): Pair<Layout?, ResolvedLayout?> {
+    val layout = remember(vm.layoutTick, key) { vm.layoutFor(key) }
+    val resolved by produceState<ResolvedLayout?>(null, layout, data) {
+        value = if (layout != null && data != null) withContext(Dispatchers.Default) { Layouts.resolve(layout, data) } else null
+    }
+    return layout to resolved
+}
+
+private class TraceOption(val ref: TraceRef, val label: String, val unit: String, val color: Int, val group: String)
+
+private class FormulaEdit(name: String, a: TraceRef?, op: String, b: TraceRef?, k: String, number: Boolean, named: Boolean) {
+    var name by mutableStateOf(name)
+    var a by mutableStateOf(a)
+    var op by mutableStateOf(op)
+    var b by mutableStateOf(b)
+    var k by mutableStateOf(k)
+    var number by mutableStateOf(number)
+    /** The user typed the name: stop naming it automatically. */
+    var named by mutableStateOf(named)
+
+    companion object {
+        fun of(f: Formula) = FormulaEdit(f.name, f.a, f.op, f.b, f.k?.let { Layouts.numText(it) } ?: "", f.b == null, true)
+    }
+}
+
+private class PlotEdit(title: String, xy: Boolean, x: TraceRef?, ys: List<TraceRef>) {
+    var title by mutableStateOf(title)
+    var xy by mutableStateOf(xy)
+    var x by mutableStateOf(x)
+    val ys = mutableStateListOf<TraceRef>().apply { addAll(ys) }
+
+    companion object {
+        fun of(p: PlotSpec) = PlotEdit(p.title, p.xy, p.x, p.ys)
+    }
+}
+
+/** What a trace picked in the picker is for. */
+private class PickFor(val title: String, val multi: Boolean, val formulasUpTo: Int, val onPicked: (List<TraceRef>) -> Unit,
+                      val already: Set<TraceRef> = emptySet())
+
+private const val FORMULA_SWATCH = 0xFF00838F.toInt()
+
+@Composable
+private fun CustomPlotsEditor(vm: AppViewModel, data: PlotData, layoutKey: String, initial: Layout?, shownKeys: List<String>,
+                              onClose: () -> Unit) {
+    LaunchedEffect(Unit) { vm.loadTemplates() }
+    val formulas = remember { mutableStateListOf<FormulaEdit>().apply { initial?.formulas?.forEach { add(FormulaEdit.of(it)) } } }
+    val plots = remember {
+        mutableStateListOf<PlotEdit>().apply {
+            if (initial != null) initial.plots.forEach { add(PlotEdit.of(it)) }
+            else shownKeys.forEach { add(PlotEdit("", false, null, listOf(data.refFor(it)))) }
+        }
+    }
+    var error by remember { mutableStateOf<String?>(null) }
+    var pick by remember { mutableStateOf<PickFor?>(null) }
+    var saveAs by remember { mutableStateOf<String?>(null) }
+    var showTemplates by remember { mutableStateOf(false) }
+    var lastTemplate by remember { mutableStateOf("") }
+
+    val dataOptions = remember(data) {
+        data.order.mapNotNull { k -> data.series[k]?.let { s -> TraceOption(data.refFor(k), s.name, s.unit, s.color, data.groupFor(k)) } }
+    }
+
+    fun formulaOptions(upTo: Int): List<TraceOption> = formulas.take(upTo).filter { it.name.isNotBlank() }
+        .map { TraceOption(TraceRef(it.name.trim(), TraceRef.FORMULA), it.name.trim(), "", FORMULA_SWATCH, "Formulas") }
+
+    fun labelOf(r: TraceRef?): String {
+        if (r == null) return "Pick a trace…"
+        if (r.file == TraceRef.FORMULA) return r.name
+        dataOptions.firstOrNull { it.ref == r }?.let { return it.label }
+        data.keyFor(r)?.let { k -> data.series[k]?.let { return it.name } }
+        return "${r.name} (not in this file)"
+    }
+
+    fun colorOf(r: TraceRef): Color {
+        if (r.file == TraceRef.FORMULA) return Color(FORMULA_SWATCH)
+        val k = data.keyFor(r) ?: return Grey
+        return data.series[k]?.let { Color(it.color) } ?: Grey
+    }
+
+    /** Point everything that used a formula's old name at its new one. */
+    fun rename(f: FormulaEdit, new: String) {
+        val old = TraceRef(f.name.trim(), TraceRef.FORMULA)
+        val now = TraceRef(new.trim(), TraceRef.FORMULA)
+        f.name = new
+        if (old == now) return
+        for (p in plots) {
+            for (i in p.ys.indices) if (p.ys[i] == old) p.ys[i] = now
+            if (p.x == old) p.x = now
+        }
+        for (g in formulas) {
+            if (g.a == old) g.a = now
+            if (g.b == old) g.b = now
+        }
+    }
+
+    fun autoName(f: FormulaEdit) {
+        if (f.named) return
+        val a = f.a ?: return
+        val b = if (f.number) f.k.trim().takeIf { it.isNotEmpty() } else f.b?.name
+        if (b == null) return
+        var name = Layouts.defaultName(a.name, f.op, b)
+        var n = 2
+        while (formulas.any { it !== f && it.name.trim() == name }) name = Layouts.defaultName(a.name, f.op, b) + " (${n++})"
+        rename(f, name)
+    }
+
+    fun removeFormula(f: FormulaEdit) {
+        val ref = TraceRef(f.name.trim(), TraceRef.FORMULA)
+        formulas.remove(f)
+        for (p in plots) {
+            p.ys.removeAll { it == ref }
+            if (p.x == ref) p.x = null
+        }
+        for (g in formulas) {
+            if (g.a == ref) g.a = null
+            if (g.b == ref) g.b = null
+        }
+    }
+
+    fun build(): Layout? {
+        error = null
+        val fs = ArrayList<Formula>()
+        for (f in formulas) {
+            val name = f.name.trim()
+            if (f.a == null && f.b == null && f.k.isBlank() && name.isEmpty()) continue
+            if (name.isEmpty()) { error = "Every formula needs a name."; return null }
+            val a = f.a ?: run { error = "Pick trace A for “$name”."; return null }
+            if (f.number) {
+                val k = parseNum(f.k) ?: run { error = "Type a number for B in “$name”."; return null }
+                fs += Formula(name, a, f.op, null, k)
+            } else {
+                val b = f.b ?: run { error = "Pick trace B for “$name”."; return null }
+                fs += Formula(name, a, f.op, b, null)
+            }
+        }
+        val ps = ArrayList<PlotSpec>()
+        for ((i, p) in plots.withIndex()) {
+            if (p.ys.isEmpty()) continue
+            if (p.xy && p.x == null) { error = "Pick the X axis for plot ${i + 1}."; return null }
+            ps += PlotSpec(p.title.trim(), p.xy, if (p.xy) p.x else null, p.ys.toList())
+        }
+        if (ps.isEmpty()) { error = "Add at least one plot with a trace in it."; return null }
+        return Layout(fs, ps)
+    }
+
+    fun load(l: Layout) {
+        formulas.clear()
+        plots.clear()
+        l.formulas.forEach { formulas.add(FormulaEdit.of(it)) }
+        l.plots.forEach { plots.add(PlotEdit.of(it)) }
+    }
+
+    val scroll = rememberScrollState()
+    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(Modifier.fillMaxSize(), color = Color.White) {
+            Column(Modifier.fillMaxSize().imePadding()) {
+                TopAppBar(
+                    navigationIcon = { IconButton(onClick = onClose) { Icon(Icons.Default.Close, contentDescription = "Cancel") } },
+                    title = { Text("Custom plots") },
+                    actions = {
+                        TextButton(onClick = {
+                            val l = build() ?: return@TextButton
+                            vm.setLayout(layoutKey, l)
+                            onClose()
+                        }) { Text("Apply") }
+                    },
+                )
+                Column(Modifier.weight(1f).verticalScroll(scroll).padding(horizontal = 12.dp)) {
+                    Text("Put several traces in one plot to overlay them; a second unit gets its own scale on the right. " +
+                        "X–Y plots use the time range on screen.", fontSize = 13.sp, color = Color(0xFF3C4043),
+                        modifier = Modifier.padding(vertical = 8.dp))
+                    error?.let { Text(it, color = Red, fontSize = 13.sp, modifier = Modifier.padding(bottom = 6.dp)) }
+
+                    // ---- plots
+                    Text("Plots", fontWeight = FontWeight.Bold, fontSize = 15.sp, modifier = Modifier.padding(top = 4.dp, bottom = 4.dp))
+                    for ((i, p) in plots.withIndex()) {
+                        Card(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                            Column(Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    OutlinedTextField(value = p.title, onValueChange = { p.title = it }, singleLine = true,
+                                        label = { Text("Plot ${i + 1} title (optional)") }, modifier = Modifier.weight(1f))
+                                    IconButton(onClick = { plots.add(i - 1, plots.removeAt(i)) }, enabled = i > 0) {
+                                        Icon(Icons.Default.KeyboardArrowUp, contentDescription = "Move up")
+                                    }
+                                    IconButton(onClick = { plots.add(i + 1, plots.removeAt(i)) }, enabled = i < plots.size - 1) {
+                                        Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Move down")
+                                    }
+                                    IconButton(onClick = { plots.removeAt(i) }) { Icon(Icons.Default.Delete, contentDescription = "Delete plot") }
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    FilterChip(selected = !p.xy, onClick = { p.xy = false }, label = { Text("Against time") })
+                                    FilterChip(selected = p.xy, onClick = { p.xy = true }, label = { Text("X–Y") })
+                                }
+                                if (p.xy) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text("X axis:", fontSize = 14.sp, color = Grey)
+                                        TextButton(onClick = {
+                                            pick = PickFor("X axis", false, formulas.size, { r -> p.x = r.firstOrNull() })
+                                        }) { Text(labelOf(p.x), color = p.x?.let { colorOf(it) } ?: Blue) }
+                                    }
+                                }
+                                Text(if (p.xy) "Y traces" else "Traces", fontSize = 13.sp, color = Grey)
+                                for (r in p.ys.toList()) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text("■ ", color = colorOf(r), fontSize = 14.sp)
+                                        Text(labelOf(r), fontSize = 14.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        IconButton(onClick = { p.ys.remove(r) }) { Icon(Icons.Default.Close, contentDescription = "Take out") }
+                                    }
+                                }
+                                TextButton(onClick = {
+                                    pick = PickFor(if (p.xy) "Y traces" else "Traces in this plot", true, formulas.size,
+                                        { rs -> rs.forEach { if (it !in p.ys) p.ys.add(it) } }, p.ys.toSet())
+                                }) {
+                                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Text("Add traces")
+                                }
+                            }
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(vertical = 4.dp)) {
+                        OutlinedButton(onClick = { plots.add(PlotEdit("", false, null, emptyList())) }) { Text("+ Plot against time") }
+                        OutlinedButton(onClick = { plots.add(PlotEdit("", true, null, emptyList())) }) { Text("+ X–Y plot") }
+                    }
+
+                    // ---- formulas
+                    HorizontalDivider(Modifier.padding(vertical = 8.dp))
+                    Text("Formulas", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    Text("A formula makes a new trace from two others (or a trace and a number). Δ is the gap between them, |A − B|. " +
+                        "When B is logged at other times, it's read at A's times.", fontSize = 13.sp, color = Color(0xFF3C4043),
+                        modifier = Modifier.padding(vertical = 4.dp))
+                    for ((i, f) in formulas.withIndex()) {
+                        Card(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                            Column(Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    OutlinedTextField(value = f.name, onValueChange = { f.named = true; rename(f, it) }, singleLine = true,
+                                        label = { Text("Name") }, modifier = Modifier.weight(1f))
+                                    IconButton(onClick = { removeFormula(f) }) { Icon(Icons.Default.Delete, contentDescription = "Delete formula") }
+                                }
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text("A", fontWeight = FontWeight.Bold, modifier = Modifier.width(18.dp))
+                                    TextButton(onClick = {
+                                        pick = PickFor("Trace A", false, i, { r -> f.a = r.firstOrNull(); autoName(f) })
+                                    }) { Text(labelOf(f.a), color = f.a?.let { colorOf(it) } ?: Blue, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    for (op in Layouts.OPS) {
+                                        FilterChip(selected = f.op == op, onClick = { f.op = op; autoName(f) },
+                                            label = { Text(if (op == "delta") "Δ |A−B|" else Layouts.opSymbol(op), fontSize = 16.sp) })
+                                    }
+                                }
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text("B", fontWeight = FontWeight.Bold, modifier = Modifier.width(10.dp))
+                                    FilterChip(selected = !f.number, onClick = { f.number = false; autoName(f) }, label = { Text("Trace") })
+                                    FilterChip(selected = f.number, onClick = { f.number = true; autoName(f) }, label = { Text("Number") })
+                                }
+                                if (f.number) {
+                                    OutlinedTextField(value = f.k, onValueChange = { f.k = it; autoName(f) }, singleLine = true,
+                                        label = { Text("Number") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                        modifier = Modifier.fillMaxWidth())
+                                } else {
+                                    TextButton(onClick = {
+                                        pick = PickFor("Trace B", false, i, { r -> f.b = r.firstOrNull(); autoName(f) })
+                                    }) { Text(labelOf(f.b), color = f.b?.let { colorOf(it) } ?: Blue, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                                }
+                            }
+                        }
+                    }
+                    OutlinedButton(onClick = { formulas.add(FormulaEdit("", null, "-", null, "", false, false)) },
+                        modifier = Modifier.padding(vertical = 4.dp)) { Text("+ Formula") }
+
+                    // ---- templates
+                    HorizontalDivider(Modifier.padding(vertical = 8.dp))
+                    Text("Templates", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    Text("Saved in the app. A template works on any file with traces of the same names.", fontSize = 13.sp,
+                        color = Color(0xFF3C4043), modifier = Modifier.padding(vertical = 4.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = { if (build() != null) saveAs = lastTemplate }) { Text("Save as template…") }
+                        OutlinedButton(onClick = { showTemplates = true }) { Text("Use a template…") }
+                    }
+                    if (initial != null) {
+                        TextButton(onClick = { vm.setLayout(layoutKey, null); onClose() }, modifier = Modifier.padding(top = 8.dp)) {
+                            Text("Back to one trace per plot")
+                        }
+                    }
+                    Spacer(Modifier.height(32.dp))
+                }
+            }
+        }
+    }
+
+    pick?.let { pf ->
+        val options = dataOptions + formulaOptions(pf.formulasUpTo)
+        TracePicker(pf.title, options, pf.multi, pf.already, onDone = { rs -> pick = null; pf.onPicked(rs) }, onDismiss = { pick = null })
+    }
+    saveAs?.let { start ->
+        var name by remember(start) { mutableStateOf(start) }
+        AlertDialog(
+            onDismissRequest = { saveAs = null },
+            title = { Text("Save as template") },
+            text = {
+                Column {
+                    OutlinedTextField(value = name, onValueChange = { name = it }, singleLine = true, label = { Text("Template name") })
+                    if (vm.templates.any { it.name == name.trim() }) {
+                        Text("This replaces the template with that name.", fontSize = 12.sp, color = Grey, modifier = Modifier.padding(top = 4.dp))
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(enabled = name.isNotBlank(), onClick = {
+                    val l = build()
+                    if (l != null) {
+                        vm.saveTemplate(name.trim(), l)
+                        lastTemplate = name.trim()
+                        vm.message = "Saved the template “${name.trim()}”."
+                    }
+                    saveAs = null
+                }) { Text("Save") }
+            },
+            dismissButton = { TextButton(onClick = { saveAs = null }) { Text("Cancel") } },
+        )
+    }
+    if (showTemplates) {
+        AlertDialog(
+            onDismissRequest = { showTemplates = false },
+            title = { Text("Templates") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    if (vm.templates.isEmpty()) {
+                        Text("No templates yet. Set up your plots here, then tap Save as template.", color = Grey)
+                    } else {
+                        Text("Tap one to load it here, then tap Apply.", fontSize = 13.sp, color = Grey, modifier = Modifier.padding(bottom = 6.dp))
+                    }
+                    for (t in vm.templates) {
+                        Row(Modifier.fillMaxWidth().clickable {
+                            load(t.layout)
+                            lastTemplate = t.name
+                            error = null
+                            showTemplates = false
+                        }, verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
+                                Text(t.name, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                                val nf = t.layout.formulas.size
+                                Text("${t.layout.plots.size} plot${if (t.layout.plots.size == 1) "" else "s"}" +
+                                    if (nf > 0) ", $nf formula${if (nf == 1) "" else "s"}" else "", fontSize = 12.sp, color = Grey)
+                            }
+                            IconButton(onClick = { vm.deleteTemplate(t.name) }) { Icon(Icons.Default.Delete, contentDescription = "Delete template") }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showTemplates = false }) { Text("Close") } },
+        )
+    }
+}
+
+@Composable
+private fun TracePicker(title: String, options: List<TraceOption>, multi: Boolean, already: Set<TraceRef>,
+                        onDone: (List<TraceRef>) -> Unit, onDismiss: () -> Unit) {
+    val chosen = remember { mutableStateListOf<TraceRef>() }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                var group: String? = null
+                for (o in options) {
+                    if (o.group != group) {
+                        group = o.group
+                        if (o.group.isNotEmpty()) Text(o.group, fontWeight = FontWeight.Bold, fontSize = 14.sp, modifier = Modifier.padding(top = 8.dp))
+                    }
+                    val inPlot = o.ref in already
+                    val on = inPlot || o.ref in chosen
+                    Row(Modifier.fillMaxWidth().clickable(enabled = !inPlot) {
+                        if (!multi) onDone(listOf(o.ref)) else if (o.ref in chosen) chosen.remove(o.ref) else chosen.add(o.ref)
+                    }, verticalAlignment = Alignment.CenterVertically) {
+                        if (multi) {
+                            Checkbox(checked = on, enabled = !inPlot, onCheckedChange = { c -> if (c) chosen.add(o.ref) else chosen.remove(o.ref) })
+                        } else {
+                            RadioButton(selected = false, onClick = { onDone(listOf(o.ref)) })
+                        }
+                        Text(o.label + if (o.unit.isNotEmpty()) " (${o.unit})" else "", color = Color(o.color), fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            if (multi) TextButton(onClick = { onDone(chosen.toList()) }, enabled = chosen.isNotEmpty()) { Text("Add") }
+            else TextButton(onClick = onDismiss) { Text("Cancel") }
+        },
+        dismissButton = { if (multi) TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
 }

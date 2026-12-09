@@ -26,6 +26,8 @@ class ReportInput(
     val store: ThresholdStore,
     val visible: Set<String>,
     val deviceName: String,
+    /** Custom plots, when the viewer has them on. */
+    val panels: List<PlotPanel>? = null,
 )
 
 fun runRows(r: EvalResult, clock: Clock): List<Pair<String, String>> {
@@ -237,6 +239,7 @@ object Report {
             val st = PlotState().apply {
                 data = v
                 visible = inp.visible.toList()
+                panels = inp.panels
                 utc = clock.utc
                 rules = r.rules.map { it.rule }
                 runStart = r.t0
@@ -245,7 +248,7 @@ object Report {
                 startMs = (r.t0 - pad) * 1000.0
                 endMs = (r.t1 + pad) * 1000.0
             }
-            val n = st.shown().size
+            val n = st.plots().size
             if (n > 0) {
                 pg.newPage()
                 text("Plots for this run", paint(12f, bold = true), 8f)

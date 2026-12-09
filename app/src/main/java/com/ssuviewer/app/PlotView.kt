@@ -38,10 +38,16 @@ class PlotState {
     var startMs = 0.0
     var endMs = 1.0
 
+    /** Custom plots; null = one plot per visible trace. */
+    var panels: List<PlotPanel>? = null
+
     fun shown(): List<PlotSeries> {
         val d = data ?: return emptyList()
         return d.order.mapNotNull { k -> if (k in visible) d.series[k] else null }
     }
+
+    /** The plots to draw, top to bottom. */
+    fun plots(): List<PlotPanel> = panels ?: shown().map { PlotPanel("", false, null, listOf(it)) }
 
     /** The clock for labels: tables show times exactly as written. */
     fun clock(): Clock = Clock(utc || (data?.fixedClock == true))
@@ -54,6 +60,8 @@ class PlotState {
 class PlotRenderer(private val unit: Float) {
     val leftW = 50f * unit
     val rightPad = 8f * unit
+    /** Room for a second scale on the right. */
+    val rightW = 46f * unit
     val axisH = 38f * unit
     private val gap = 5f * unit
 
@@ -81,6 +89,8 @@ class PlotRenderer(private val unit: Float) {
     private val bg = Paint().apply { color = Color.WHITE }
     private val dot = Paint().apply { style = Paint.Style.FILL; isAntiAlias = true }
     private val bar = Paint().apply { style = Paint.Style.FILL; isAntiAlias = false }
+    private val ring = Paint().apply { style = Paint.Style.STROKE; strokeWidth = 1.6f * unit; isAntiAlias = true }
+    private val titleText = Paint().apply { color = 0xFF3C4043.toInt(); textSize = 11f * unit; isAntiAlias = true; typeface = Typeface.DEFAULT_BOLD }
 
     // column scratch space
     private var cHas = BooleanArray(0)
@@ -93,24 +103,29 @@ class PlotRenderer(private val unit: Float) {
     private var nseg = 0
 
     /** Draw everything into [w] x [h]. plotH: height of one plot; scrollY: plots scrolled up by this. */
+    /** Room on the right of the plots: wider when a plot mixes two units (a second scale). */
+    fun rightMargin(st: PlotState): Float =
+        if (st.plots().any { p -> p.ys.map { it.unit }.distinct().size >= 2 }) rightW else rightPad
+
     fun draw(canvas: Canvas, w: Float, h: Float, st: PlotState, plotH: Float, scrollY: Float, cursor: Boolean) {
         canvas.drawRect(0f, 0f, w, h, bg)
-        val shown = st.shown()
-        if (shown.isEmpty()) return
+        val plots = st.plots()
+        if (plots.isEmpty()) return
         val clock = st.clock()
         val plotsBottom = h - axisH
         val left = leftW
-        val right = w - rightPad
+        val right = w - rightMargin(st)
         val xKind = st.data?.xKind ?: XKind.TIME
         val ticks = if (xKind == XKind.TIME) timeTicks(st.startMs, st.endMs, right - left, clock)
         else numberTicks(st.startMs, st.endMs, right - left, xKind == XKind.ROW)
         canvas.save()
         canvas.clipRect(0f, 0f, w, plotsBottom)
-        for ((i, s) in shown.withIndex()) {
+        for ((i, p) in plots.withIndex()) {
             val top = i * plotH - scrollY + gap
             val bottom = (i + 1) * plotH - scrollY - gap
             if (bottom < 0 || top > plotsBottom) continue
-            drawPlot(canvas, s, RectF(left, top, right, bottom), st, ticks, clock, cursor)
+            val r = RectF(left, top, right, bottom)
+            if (p.xy) drawXY(canvas, p, r, st, cursor) else drawPanel(canvas, p, r, st, ticks, cursor)
         }
         canvas.restore()
         if (xKind == XKind.TIME) drawTimeAxis(canvas, left, right, plotsBottom, ticks, clock, st)
@@ -120,39 +135,144 @@ class PlotRenderer(private val unit: Float) {
     private fun xOf(ms: Double, r: RectF, st: PlotState): Float =
         (r.left + (ms - st.startMs) / (st.endMs - st.startMs) * r.width()).toFloat()
 
-    private fun drawPlot(canvas: Canvas, s: PlotSeries, r: RectF, st: PlotState, ticks: Ticks, clock: Clock, cursor: Boolean) {
-        val ncols = max(1, ceil(r.width()).toInt())
-        val pxPerMs = r.width() / (st.endMs - st.startMs)
-        // pass 1: summarise what's visible into pixel columns
-        val agg = aggregate(s, st.startMs, st.endMs, ncols, pxPerMs)
-        var yLo = agg.yMin
-        var yHi = agg.yMax
-        if (yLo.isNaN()) { yLo = 0.0; yHi = 1.0 }
-        if (st.data?.bars == true) { yLo = min(yLo, 0.0); yHi = max(yHi, 0.0) }
-        if (yHi - yLo < 1e-9) {
-            val pad = if (abs(yLo) > 1e-9) abs(yLo) * 0.05 else 0.5
-            yLo -= pad; yHi += pad
-        } else {
-            val pad = (yHi - yLo) * 0.06
-            yLo -= pad; yHi += pad
-        }
-        val inner = RectF(r.left, r.top + 18f * unit, r.right, r.bottom)
-        fun yOf(v: Double): Float = (inner.bottom - (v - yLo) / (yHi - yLo) * inner.height()).toFloat()
+    private class Scale(val lo: Double, val hi: Double)
 
-        // grid and y labels
-        val step = niceStep(yHi - yLo, max(2, (inner.height() / (26f * unit)).toInt()))
+    private fun padded(lo0: Double, hi0: Double, withZero: Boolean): Scale {
+        var lo = lo0
+        var hi = hi0
+        if (lo.isNaN()) { lo = 0.0; hi = 1.0 }
+        if (withZero) { lo = min(lo, 0.0); hi = max(hi, 0.0) }
+        if (hi - lo < 1e-9) {
+            val pad = if (abs(lo) > 1e-9) abs(lo) * 0.05 else 0.5
+            lo -= pad; hi += pad
+        } else {
+            val pad = (hi - lo) * 0.06
+            lo -= pad; hi += pad
+        }
+        return Scale(lo, hi)
+    }
+
+    /** Lowest and highest value on screen (the neighbours just outside when nothing is inside). */
+    private fun rangeOf(s: PlotSeries, t0: Double, t1: Double): DoubleArray {
+        val i0 = s.lowerBound(floor(t0).toLong())
+        val end = s.upperBound(ceil(t1).toLong())
+        var lo = Double.NaN
+        var hi = Double.NaN
+        fun take(v: Float) {
+            if (v.isNaN()) return
+            if (lo.isNaN() || v < lo) lo = v.toDouble()
+            if (hi.isNaN() || v > hi) hi = v.toDouble()
+        }
+        val B = PlotSeries.B
+        var i = i0
+        while (i < end) {
+            if (i % B == 0 && i + B <= end) {
+                val b = i / B
+                if (!s.bMin[b].isNaN()) { take(s.bMin[b]); take(s.bMax[b]) }
+                i += B
+                continue
+            }
+            take(s.v[i])
+            i++
+        }
+        if (lo.isNaN()) {
+            if (i0 > 0) take(s.v[i0 - 1])
+            if (end < s.n) take(s.v[end])
+        }
+        return doubleArrayOf(lo, hi)
+    }
+
+    /** Scales by unit: the first unit is on the left, the second on the right, any more get their own (unlabelled). */
+    private fun scalesFor(ranges: List<Pair<String, DoubleArray>>, withZero: Boolean): Pair<List<String>, Map<String, Scale>> {
+        val units = ranges.map { it.first }.distinct()
+        val out = HashMap<String, Scale>()
+        for (u in units) {
+            var lo = Double.NaN
+            var hi = Double.NaN
+            for ((uu, r) in ranges) if (uu == u && !r[0].isNaN()) {
+                if (lo.isNaN() || r[0] < lo) lo = r[0]
+                if (hi.isNaN() || r[1] > hi) hi = r[1]
+            }
+            out[u] = padded(lo, hi, withZero)
+        }
+        return units to out
+    }
+
+    /** Value labels (and grid lines for the left scale) along one side of the plot. */
+    private fun yLabels(canvas: Canvas, r: RectF, inner: RectF, sc: Scale, onLeft: Boolean) {
+        fun yOf(v: Double): Float = (inner.bottom - (v - sc.lo) / (sc.hi - sc.lo) * inner.height()).toFloat()
+        val step = niceStep(sc.hi - sc.lo, max(2, (inner.height() / (26f * unit)).toInt()))
         val dec = max(0, -floor(log10(step) + 1e-9).toInt())
-        var yv = ceil(yLo / step) * step
+        var yv = ceil(sc.lo / step) * step
         var guard = 0
-        while (yv <= yHi + 1e-12 && guard++ < 50) {
+        while (yv <= sc.hi + 1e-12 && guard++ < 50) {
             if (abs(yv) < step * 1e-6) yv = 0.0
             val y = yOf(yv)
-            canvas.drawLine(r.left, y, r.right, y, grid)
+            if (onLeft) canvas.drawLine(r.left, y, r.right, y, grid)
             val label = String.format(java.util.Locale.US, "%.${dec}f", yv)
             val tw = axisText.measureText(label)
-            canvas.drawText(label, r.left - 4f * unit - tw, y + axisText.textSize * 0.35f, axisText)
+            canvas.drawText(label, if (onLeft) r.left - 4f * unit - tw else r.right + 4f * unit, y + axisText.textSize * 0.35f, axisText)
             yv += step
         }
+    }
+
+    /**
+     * The names along the top of a plot, with the value at the cursor (or the unit). Wraps onto
+     * more lines when several traces share the plot. Returns its height; draws only when [canvas] isn't null.
+     */
+    private fun legend(canvas: Canvas?, p: PlotPanel, r: RectF, st: PlotState, cursor: Boolean, units: List<String>,
+                       valueAt: (PlotSeries) -> Float?): Float {
+        val rowH = 15f * unit
+        val x0 = r.left + 3f * unit
+        val maxX = r.right - 3f * unit
+        var x = x0
+        var y = r.top + 2f * unit
+        fun item(name: String, np: Paint, value: String, vp: Paint) {
+            val nw = np.measureText(name)
+            val vw = if (value.isEmpty()) 0f else vp.measureText(value) + 6f * unit
+            val w = nw + vw + 6f * unit
+            if (x > x0 && x + w > maxX) { x = x0; y += rowH }
+            if (canvas != null) {
+                canvas.drawRect(x, y, x + w, y + rowH - 1f * unit, labelBg)
+                canvas.drawText(name, x + 3f * unit, y + 11.5f * unit, np)
+                if (value.isNotEmpty()) canvas.drawText(value, x + 3f * unit + nw + 6f * unit, y + 11.5f * unit, vp)
+            }
+            x += w + 3f * unit
+        }
+        if (p.title.isNotEmpty()) item(p.title, titleText, "", valueText)
+        val cms = st.cursorMs
+        for (s in p.ys) {
+            nameText.color = s.color
+            val side = when {
+                units.size < 2 -> ""
+                s.unit == units[0] -> ""
+                s.unit == units[1] -> ", right"
+                else -> ", own scale"
+            }
+            if (cursor && cms != null) {
+                val v = valueAt(s)
+                item(s.name, nameText, if (v == null || v.isNaN()) "—" else Fmt.fmt3(v.toDouble()) + if (s.unit.isNotEmpty()) " ${s.unit}" else "", valueText)
+            } else {
+                val u = if (s.unit.isNotEmpty() || side.isNotEmpty()) "(${s.unit.ifEmpty { "no unit" }}$side)" else ""
+                item(s.name, nameText, u, unitText)
+            }
+        }
+        return y + rowH - r.top + 2f * unit
+    }
+
+    /** Traces against time, overlaid when there are several. */
+    private fun drawPanel(canvas: Canvas, p: PlotPanel, r: RectF, st: PlotState, ticks: Ticks, cursor: Boolean) {
+        val ncols = max(1, ceil(r.width()).toInt())
+        val pxPerMs = r.width() / (st.endMs - st.startMs)
+        val (units, scales) = scalesFor(p.ys.map { it.unit to rangeOf(it, st.startMs, st.endMs) }, st.data?.bars == true)
+        val cms = st.cursorMs
+        val valueAt: (PlotSeries) -> Float? = { s -> cms?.let { c -> s.nearest(c).let { j -> if (j >= 0) s.v[j] else null } } }
+        val legendH = legend(null, p, r, st, cursor, units, valueAt)
+        val inner = RectF(r.left, r.top + max(18f * unit, legendH), r.right, r.bottom)
+        fun yOf(sc: Scale, v: Double): Float = (inner.bottom - (v - sc.lo) / (sc.hi - sc.lo) * inner.height()).toFloat()
+
+        yLabels(canvas, r, inner, scales[units[0]]!!, true)
+        if (units.size >= 2) yLabels(canvas, r, inner, scales[units[1]]!!, false)
         for (tx in ticks.values) {
             val x = xOf(tx, r, st)
             if (x >= r.left && x <= r.right) canvas.drawLine(x, r.top, x, r.bottom, grid)
@@ -171,49 +291,140 @@ class PlotRenderer(private val unit: Float) {
             canvas.drawLine(x1, r.top, x1, r.bottom, runEdge)
         }
         // threshold lines
-        for (rule in st.rules) if (rule.channel == s.type) {
-            val y = yOf(rule.threshold)
-            if (y >= r.top && y <= r.bottom) canvas.drawLine(r.left, y, r.right, y, ruleLine)
+        for (s in p.ys) {
+            val sc = scales[s.unit] ?: continue
+            for (rule in st.rules) if (rule.channel == s.type) {
+                val y = yOf(sc, rule.threshold)
+                if (y >= inner.top && y <= r.bottom) canvas.drawLine(r.left, y, r.right, y, ruleLine)
+            }
         }
         // the data
-        line.color = s.color
-        dot.color = s.color
-        bar.color = Color.argb(200, Color.red(s.color), Color.green(s.color), Color.blue(s.color))
-        drawSeries(canvas, s, r, st, ncols, pxPerMs, agg, ::yOf)
+        for (s in p.ys) {
+            val sc = scales[s.unit] ?: continue
+            line.color = s.color
+            dot.color = s.color
+            bar.color = Color.argb(if (p.ys.size > 1) 150 else 200, Color.red(s.color), Color.green(s.color), Color.blue(s.color))
+            val agg = aggregate(s, st.startMs, st.endMs, ncols, pxPerMs)
+            drawSeries(canvas, s, r, st, ncols, pxPerMs, agg) { v -> yOf(sc, v) }
+        }
         // run being picked
         st.pickStart?.let { ps ->
             val x = xOf(ps * 1000.0, r, st)
             canvas.drawLine(x, r.top, x, r.bottom, pickLine)
         }
-        val cms = st.cursorMs
         if (cursor && cms != null) {
             val x = xOf(cms, r, st)
             canvas.drawLine(x, r.top, x, r.bottom, cursorLine)
         }
         canvas.restore()
         canvas.drawRect(r, frame)
+        legend(canvas, p, r, st, cursor, units, valueAt)
+    }
 
-        // name and value
-        val name = s.name
-        val value: String
-        val vp: Paint
-        if (cursor && cms != null) {
-            val j = s.nearest(cms)
-            val y = if (j >= 0) s.v[j] else Float.NaN
-            value = if (y.isNaN()) "—" else Fmt.fmt3(y.toDouble()) + if (s.unit.isNotEmpty()) " ${s.unit}" else ""
-            vp = valueText
-        } else {
-            value = if (s.unit.isNotEmpty()) "(${s.unit})" else ""
-            vp = unitText
+    /** Traces against another trace, for the time on screen. */
+    private fun drawXY(canvas: Canvas, p: PlotPanel, r: RectF, st: PlotState, cursor: Boolean) {
+        val xs = p.x ?: return
+        val pts = p.ys.map { Align.pairs(xs, it, st.startMs, st.endMs) }
+        var xLo = Double.NaN
+        var xHi = Double.NaN
+        val ranges = ArrayList<Pair<String, DoubleArray>>()
+        for ((k, s) in p.ys.withIndex()) {
+            val a = pts[k]
+            var lo = Double.NaN
+            var hi = Double.NaN
+            var i = 0
+            while (i < a.size) {
+                val xv = a[i].toDouble()
+                val yv = a[i + 1].toDouble()
+                if (xLo.isNaN() || xv < xLo) xLo = xv
+                if (xHi.isNaN() || xv > xHi) xHi = xv
+                if (lo.isNaN() || yv < lo) lo = yv
+                if (hi.isNaN() || yv > hi) hi = yv
+                i += 2
+            }
+            ranges += s.unit to doubleArrayOf(lo, hi)
         }
-        nameText.color = s.color
-        val nw = nameText.measureText(name)
-        val vw = vp.measureText(value)
-        val bx = r.left + 3f * unit
-        val by = r.top + 2f * unit
-        canvas.drawRect(bx, by, bx + nw + vw + 14f * unit, by + 15f * unit, labelBg)
-        canvas.drawText(name, bx + 3f * unit, by + 11.5f * unit, nameText)
-        canvas.drawText(value, bx + 3f * unit + nw + 8f * unit, by + 11.5f * unit, vp)
+        val xsc = padded(xLo, xHi, false)
+        val (units, scales) = scalesFor(ranges, false)
+        val cms = st.cursorMs
+        // at the cursor: the point at that moment
+        val atCursor: (PlotSeries) -> Float? = { s ->
+            cms?.let { c -> s.nearest(c).let { j -> if (j >= 0) s.v[j] else null } }
+        }
+        val legendH = legend(null, p, r, st, cursor, units, atCursor)
+        val inner = RectF(r.left, r.top + max(18f * unit, legendH), r.right, r.bottom - 27f * unit)
+        if (inner.height() < 10f * unit) return
+        fun xOfV(v: Double): Float = (inner.left + (v - xsc.lo) / (xsc.hi - xsc.lo) * inner.width()).toFloat()
+        fun yOf(sc: Scale, v: Double): Float = (inner.bottom - (v - sc.lo) / (sc.hi - sc.lo) * inner.height()).toFloat()
+
+        yLabels(canvas, r, inner, scales[units[0]]!!, true)
+        if (units.size >= 2) yLabels(canvas, r, inner, scales[units[1]]!!, false)
+        // x labels along the bottom of the plot
+        val xstep = niceStep(xsc.hi - xsc.lo, max(2, (inner.width() / (70f * unit)).toInt()))
+        val xdec = max(0, -floor(log10(xstep) + 1e-9).toInt())
+        var xv = ceil(xsc.lo / xstep) * xstep
+        var guard = 0
+        while (xv <= xsc.hi + 1e-12 && guard++ < 60) {
+            if (abs(xv) < xstep * 1e-6) xv = 0.0
+            val x = xOfV(xv)
+            canvas.drawLine(x, inner.top, x, inner.bottom, grid)
+            val label = String.format(java.util.Locale.US, "%.${xdec}f", xv)
+            val tw = axisText.measureText(label)
+            canvas.drawText(label, x - tw / 2, inner.bottom + 11f * unit, axisText)
+            xv += xstep
+        }
+        val xName = "X: ${xs.name}" + if (xs.unit.isNotEmpty()) " (${xs.unit})" else ""
+        val nw = axisText.measureText(xName)
+        canvas.drawText(xName, inner.left + (inner.width() - nw) / 2, inner.bottom + 23f * unit, axisText)
+
+        canvas.save()
+        canvas.clipRect(inner)
+        val total = pts.sumOf { it.size / 2 }
+        for ((k, s) in p.ys.withIndex()) {
+            val sc = scales[s.unit] ?: continue
+            val a = pts[k]
+            dot.color = s.color
+            if (total <= 4000) {
+                var i = 0
+                while (i < a.size) {
+                    canvas.drawCircle(xOfV(a[i].toDouble()), yOf(sc, a[i + 1].toDouble()), 1.8f * unit, dot)
+                    i += 2
+                }
+            } else {
+                // many points: mark each small cell once
+                val cell = max(1f, 1.6f * unit)
+                val cols = max(1, (inner.width() / cell).toInt() + 1)
+                val rows = max(1, (inner.height() / cell).toInt() + 1)
+                val seen = BooleanArray(cols * rows)
+                var i = 0
+                while (i < a.size) {
+                    val cx = ((xOfV(a[i].toDouble()) - inner.left) / cell).toInt()
+                    val cy = ((yOf(sc, a[i + 1].toDouble()) - inner.top) / cell).toInt()
+                    if (cx in 0 until cols && cy in 0 until rows && !seen[cy * cols + cx]) {
+                        seen[cy * cols + cx] = true
+                        val px = inner.left + cx * cell
+                        val py = inner.top + cy * cell
+                        canvas.drawRect(px, py, px + cell * 1.4f, py + cell * 1.4f, dot)
+                    }
+                    i += 2
+                }
+            }
+        }
+        // the point at the cursor
+        if (cursor && cms != null) {
+            for (s in p.ys) {
+                val sc = scales[s.unit] ?: continue
+                val j = s.nearest(cms)
+                if (j < 0 || s.v[j].isNaN()) continue
+                val xvv = Align.valueAt(xs, s.t[j], Align.tolerance(xs))
+                if (xvv.isNaN()) continue
+                ring.color = s.color
+                canvas.drawCircle(xOfV(xvv.toDouble()), yOf(sc, s.v[j].toDouble()), 5f * unit, ring)
+            }
+        }
+        canvas.restore()
+        canvas.drawRect(r, frame)
+        legend(canvas, p, r, st, cursor, units, atCursor)
     }
 
     private class Agg(var yMin: Double, var yMax: Double, var raw: Boolean, var i0: Int, var i1: Int)
@@ -540,13 +751,13 @@ class PlotView(context: Context) : View(context) {
     }
 
     private fun plotH(): Float {
-        val n = max(1, state.shown().size)
+        val n = max(1, state.plots().size)
         val avail = height - renderer.axisH
         return max(minPlotH, avail / n)
     }
 
     private fun maxScroll(): Float {
-        val n = state.shown().size
+        val n = state.plots().size
         return max(0f, n * plotH() - (height - renderer.axisH))
     }
 
@@ -561,7 +772,14 @@ class PlotView(context: Context) : View(context) {
     }
 
     private fun left() = renderer.leftW
-    private fun right() = width - renderer.rightPad
+    private fun right() = width - renderer.rightMargin(state)
+
+    /** True when y is over an X–Y plot (its left-right isn't time). */
+    private fun overXY(y: Float): Boolean {
+        val plots = state.plots()
+        val i = ((y + scrollYpx) / plotH()).toInt()
+        return i in plots.indices && plots[i].xy
+    }
 
     private fun timeAt(x: Float): Double {
         val l = left()
@@ -632,6 +850,7 @@ class PlotView(context: Context) : View(context) {
         override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
             if (state.data == null) return false
             if (e.y > height - renderer.axisH) return false
+            if (overXY(e.y)) return true
             if (pickStage > 0) {
                 val l = left()
                 val r = right()
@@ -649,7 +868,7 @@ class PlotView(context: Context) : View(context) {
         }
 
         override fun onLongPress(e: MotionEvent) {
-            if (state.data == null || pickStage > 0) return
+            if (state.data == null || pickStage > 0 || overXY(e.y)) return
             if (mode == Mode.NONE) {
                 mode = Mode.SCRUB
                 setCursor(e.x)
@@ -670,7 +889,7 @@ class PlotView(context: Context) : View(context) {
                 mode = Mode.NONE
                 val rs = state.runStart
                 val re = state.runEnd
-                if (pickStage == 0 && rs != null && re != null && e.y < height - renderer.axisH) {
+                if (pickStage == 0 && rs != null && re != null && e.y < height - renderer.axisH && !overXY(e.y)) {
                     val ds = abs(e.x - xOfSec(rs))
                     val de = abs(e.x - xOfSec(re))
                     if (min(ds, de) <= edgeSlop) mode = if (ds <= de) Mode.EDGE_START else Mode.EDGE_END

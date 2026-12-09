@@ -172,6 +172,15 @@ interface PlotData {
     val bars: Boolean
     /** The read-out above the plots for the cursor at x (thousandths). */
     fun cursorText(ms: Double, utc: Boolean): String
+
+    /** The series a layout's trace means here. */
+    fun keyFor(ref: TraceRef): String? = order.firstOrNull { series[it]?.name == ref.name }
+
+    /** How a layout names this series. */
+    fun refFor(key: String): TraceRef = TraceRef(series[key]?.name ?: key)
+
+    /** The file a series comes from (for pickers when several files are plotted together). */
+    fun groupFor(key: String): String = ""
 }
 
 /** Everything the viewer needs for one file (the 16 MB memory dump is not kept). */
@@ -395,4 +404,25 @@ class CombinedData(val files: List<CombinedFile>, val shifts: List<Long>) : Plot
     override val xName get() = "Time"
     override val bars get() = false
     override fun cursorText(ms: Double, utc: Boolean): String = Clock(utc).fmt(ms / 1000.0)
+
+    private fun fileOfKey(key: String): Int = key.substringBefore('|').toIntOrNull() ?: -1
+
+    override fun keyFor(ref: TraceRef): String? {
+        fun inFile(i: Int): String? {
+            val f = files.getOrNull(i) ?: return null
+            val k = f.order.firstOrNull { f.original[it]?.name == ref.name } ?: return null
+            return "$i|$k"
+        }
+        if (ref.file in files.indices) inFile(ref.file)?.let { return it }
+        for (i in files.indices) inFile(i)?.let { return it }
+        return null
+    }
+
+    override fun refFor(key: String): TraceRef {
+        val i = fileOfKey(key)
+        val f = files.getOrNull(i) ?: return TraceRef(key)
+        return TraceRef(f.original[key.substringAfter('|')]?.name ?: key, i)
+    }
+
+    override fun groupFor(key: String): String = files.getOrNull(fileOfKey(key))?.name ?: ""
 }
