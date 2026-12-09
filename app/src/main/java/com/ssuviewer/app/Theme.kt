@@ -134,7 +134,7 @@ object Looks {
         scheme = darkColorScheme(
             primary = Color(0xFF8AB4F8), onPrimary = Color(0xFF0B2D52), secondary = Color(0xFF7FD1BC),
             primaryContainer = Color(0xFF1F3A5C), onPrimaryContainer = Color(0xFFD6E3F6),
-            secondaryContainer = Color(0xFF2A3644), onSecondaryContainer = Color(0xFFDCE7F5),
+            secondaryContainer = Color(0xFF2F4A6E), onSecondaryContainer = Color(0xFFDCE7F5),
             background = Color(0xFF121417), onBackground = Color(0xFFE8EAED),
             surface = Color(0xFF121417), onSurface = Color(0xFFE8EAED),
             surfaceVariant = Color(0xFF2F3337), onSurfaceVariant = Color(0xFFC4C7CC),
@@ -154,7 +154,7 @@ object Looks {
         scheme = lightColorScheme(
             primary = Color(0xFF7A4E2D), onPrimary = Color(0xFFFFF8EC), secondary = Color(0xFF55624C),
             primaryContainer = Color(0xFFEADBC2), onPrimaryContainer = Color(0xFF3B2414),
-            secondaryContainer = Color(0xFFE5DCC8), onSecondaryContainer = Color(0xFF2E2A22),
+            secondaryContainer = Color(0xFFD4B98E), onSecondaryContainer = Color(0xFF3B2414),
             background = Color(0xFFF6EFDF), onBackground = Color(0xFF2B2520),
             surface = Color(0xFFF6EFDF), onSurface = Color(0xFF2B2520),
             surfaceVariant = Color(0xFFE9DFCB), onSurfaceVariant = Color(0xFF51473B),
