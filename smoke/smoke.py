@@ -896,7 +896,7 @@ def s_custom():
     tap("BM-7.ssu")
     wait_until(viewer_ready, 90, "BM-7 to load")
     tap("More")
-    tap("Custom plots…", pause=2)
+    tap("Overlay & custom plots…", pause=2)
     wait_for("Custom plots", 10)
     shot("custom_editor")
     # a formula: Current ÷ 1000
@@ -961,7 +961,7 @@ def s_custom():
 def s_templates():
     open_from_list("Batt0001.txt")
     tap("More")
-    tap("Custom plots…", pause=2)
+    tap("Overlay & custom plots…", pause=2)
     tap_found(scroll_find("Use a template…"))
     time.sleep(1)
     notes["templates_listed"] = [t for t in texts() if "check" in t.lower()]
@@ -972,11 +972,46 @@ def s_templates():
     wait_until(on_list, 10, "the file list")
 
 
+@step("appearance: dark and newspaper")
+def s_looks():
+    wait_until(on_list, 10, "the file list")
+    for label, tag in (("Dark", "dark"), ("Newspaper", "paper")):
+        tap("More")
+        tap("Appearance…", pause=1.5)
+        tap(label, pause=1.5)
+        shot("look_%s_dialog" % tag)
+        tap("Done", pause=1)
+        shot("look_%s_list" % tag)
+        tap("BM-7.ssu")
+        wait_until(viewer_ready, 90, "BM-7 to load")
+        time.sleep(1.5)
+        ns = nodes()
+        x0, y0, x1, y1 = plot_area(ns)
+        tap_xy(W // 2, y0 + 150, pause=1.5)
+        shot("look_%s_viewer" % tag)
+        tap("Back")
+        wait_until(on_list, 10, "the file list")
+        open_from_list("Batt0001.txt")
+        time.sleep(1)
+        shot("look_%s_table" % tag)
+        tap("More")
+        tap("Overlay & custom plots…", pause=2)
+        shot("look_%s_editor" % tag)
+        tap("Cancel")
+        tap("Back")
+        wait_until(on_list, 10, "the file list")
+    tap("More")
+    tap("Appearance…", pause=1.5)
+    tap("Light")
+    tap("Done")
+
+
 QUICK = ["install and set up", "first launch", "open a .ssu file from another app", "open the file and show the plots",
          "select a run", "share the PDF report", "set up thresholds (no password)", "results with thresholds",
          "thresholds open again without a password", "rotate the phone", "back to the list",
          "start a clean list", "open a tool download zip with .txt files", "plot a tool .txt file", "one shared .csv opens straight away", "plot three files together",
-         "custom plots: formula, overlay, X-Y, template", "templates from a .txt file"]
+         "custom plots: formula, overlay, X-Y, template", "templates from a .txt file",
+         "appearance: dark and newspaper"]
 
 
 def main():
