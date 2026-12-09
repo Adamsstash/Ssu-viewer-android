@@ -1,0 +1,79 @@
+{
+  "steps": [
+    {
+      "step": "install and set up",
+      "ok": true,
+      "error": "",
+      "seconds": 6.1,
+      "app_running": false
+    },
+    {
+      "step": "first launch",
+      "ok": true,
+      "error": "",
+      "seconds": 7.9,
+      "app_running": true
+    },
+    {
+      "step": "open a tool download zip with .txt files",
+      "ok": true,
+      "error": "",
+      "seconds": 11.2,
+      "app_running": true
+    },
+    {
+      "step": "custom plots: formula, overlay, X-Y, template",
+      "ok": true,
+      "error": "",
+      "seconds": 186.6,
+      "app_running": true
+    },
+    {
+      "step": "templates from a .txt file",
+      "ok": true,
+      "error": "",
+      "seconds": 36.8,
+      "app_running": true
+    },
+    {
+      "step": "appearance: dark and newspaper",
+      "ok": true,
+      "error": "",
+      "seconds": 119.8,
+      "app_running": true
+    }
+  ],
+  "notes": {
+    "device": {
+      "model": "sdk_gphone64_x86_64",
+      "release": "14",
+      "sdk": "34",
+      "heapsize": "576m",
+      "heapgrowthlimit": "192m",
+      "screen": "1080x2400"
+    },
+    "intent_filters": {
+      "VIEW zip": true,
+      "VIEW x-zip-compressed": true,
+      "VIEW octet-stream": true,
+      "VIEW text/xml": true,
+      "SEND zip": true,
+      "SEND_MULTIPLE any": true
+    },
+    "tool_zip_message": "Added 1 .ssu file and 5 .txt/.csv files from Post_Run_Test.zip. Skipped 1 other file in the zip (like Batt0001.raw).",
+    "tool_zip_list": [
+      "Batt0001.txt",
+      "ShVb0001.txt",
+      "Temp0001.txt",
+      "Evnt0001.txt",
+      "Gama0001.txt",
+      "BM-7.ssu"
+    ],
+    "formula_name": "Current \u00f7 1000",
+    "template_message": "Saved in the app. A template works on any file with traces of the same names.",
+    "templates_listed": [
+      "Battery check"
+    ],
+    "crash_buffer_lines": 0
+  }
+}
