@@ -71,10 +71,12 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.lightColorScheme
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.ReadOnlyComposable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -86,7 +88,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.core.view.WindowCompat
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -108,9 +114,20 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
-private val Blue = Color(0xFF1D5FA8)
-private val Grey = Color(0xFF5F6368)
-private val Red = Color(0xFFC5221F)
+// Colours from the current look (Light, Dark or Newspaper).
+private val Blue: Color @Composable @ReadOnlyComposable get() = LocalLook.current.accent
+private val Grey: Color @Composable @ReadOnlyComposable get() = LocalLook.current.grey
+private val Red: Color @Composable @ReadOnlyComposable get() = LocalLook.current.red
+private val Ink: Color @Composable @ReadOnlyComposable get() = LocalLook.current.ink
+private val Soft: Color @Composable @ReadOnlyComposable get() = LocalLook.current.soft
+private val Faint: Color @Composable @ReadOnlyComposable get() = LocalLook.current.faint
+private val Rule: Color @Composable @ReadOnlyComposable get() = LocalLook.current.divider
+private val Disabled: Color @Composable @ReadOnlyComposable get() = LocalLook.current.disabled
+
+/** A trace's colour as shown in this look. */
+@Composable
+@ReadOnlyComposable
+private fun traceColor(c: Int): Color = Color(LocalLook.current.trace(c))
 
 /** Whether the thresholds editor is open, and the rules it starts with. */
 private sealed class Thr {
@@ -120,204 +137,211 @@ private sealed class Thr {
 
 @Composable
 fun SsuApp(vm: AppViewModel) {
-    val scheme = lightColorScheme(
-        primary = Blue, onPrimary = Color.White, secondary = Color(0xFF0E7C66),
-        primaryContainer = Color(0xFFD6E3F6), onPrimaryContainer = Color(0xFF0B2D52),
-        secondaryContainer = Color(0xFFDCE7F5), onSecondaryContainer = Color(0xFF0B2D52),
-        surface = Color.White, background = Color.White,
-    )
-    MaterialTheme(colorScheme = scheme) {
-        val ctx = LocalContext.current
-        val scope = rememberCoroutineScope()
-        val snackbar = remember { SnackbarHostState() }
-        var showExport by remember { mutableStateOf<String?>(null) }    // scope when open
-        var pendingExport by remember { mutableStateOf<ExportOptions?>(null) }
-        var thr by remember { mutableStateOf<Thr>(Thr.None) }
+    val look = Looks.of(vm.look, isSystemInDarkTheme())
+    // status bar icons and the window behind the app follow the look
+    val view = LocalView.current
+    SideEffect {
+        val w = (view.context as? android.app.Activity)?.window ?: return@SideEffect
+        WindowCompat.getInsetsController(w, view).apply {
+            isAppearanceLightStatusBars = !look.dark
+            isAppearanceLightNavigationBars = !look.dark
+        }
+        w.decorView.setBackgroundColor(look.scheme.background.toArgb())
+    }
+    CompositionLocalProvider(LocalLook provides look) {
+        MaterialTheme(colorScheme = look.scheme, typography = look.typography) {
+            val ctx = LocalContext.current
+            val scope = rememberCoroutineScope()
+            val snackbar = remember { SnackbarHostState() }
+            var showExport by remember { mutableStateOf<String?>(null) }    // scope when open
+            var pendingExport by remember { mutableStateOf<ExportOptions?>(null) }
+            var thr by remember { mutableStateOf<Thr>(Thr.None) }
 
-        // Clearing the message only after the bar has gone: clearing it first would cancel this effect
-        // (its key changes) and the bar would never show.
-        val msg = vm.messageEvent
-        LaunchedEffect(msg) {
-            if (msg != null) {
-                snackbar.showSnackbar(msg.text, duration = SnackbarDuration.Long, withDismissAction = true)
-                vm.messageShown(msg)
-            }
-        }
-
-        val addFiles = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-            vm.addUris(uris, fromPicker = true)
-        }
-        val addFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
-            if (uri != null) vm.addTree(uri)
-        }
-        val chooseExportFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
-            if (uri != null) {
-                vm.useExportFolder(uri)
-                pendingExport?.let { vm.startExport(it.copy(folder = uri)) }
-            }
-            pendingExport = null
-        }
-        val savePdf = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { uri ->
-            if (uri != null) scope.launch {
-                val err = try {
-                    val os = ctx.contentResolver.openOutputStream(uri, "wt")
-                    if (os == null) "Couldn't create that file." else os.use { vm.writeReport(it) }
-                } catch (e: Exception) {
-                    "Couldn't save the report: ${e.message}"
-                }
-                if (err != null) {
-                    snackbar.showSnackbar(err, withDismissAction = true)
-                } else {
-                    val r = snackbar.showSnackbar("Saved the PDF report.", actionLabel = "Open", duration = SnackbarDuration.Long)
-                    if (r == SnackbarResult.ActionPerformed) openUri(ctx, uri, "application/pdf")
+            // Clearing the message only after the bar has gone: clearing it first would cancel this effect
+            // (its key changes) and the bar would never show.
+            val msg = vm.messageEvent
+            LaunchedEffect(msg) {
+                if (msg != null) {
+                    snackbar.showSnackbar(msg.text, duration = SnackbarDuration.Long, withDismissAction = true)
+                    vm.messageShown(msg)
                 }
             }
-        }
-        val importThr = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-            if (uri != null) scope.launch {
-                val msg = vm.importThresholds(uri)
-                vm.storeChanged()
-                thr = Thr.None
-                snackbar.showSnackbar(msg, withDismissAction = true, duration = SnackbarDuration.Long)
+
+            val addFiles = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+                vm.addUris(uris, fromPicker = true)
             }
-        }
-        val exportThr = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
-            if (uri != null) scope.launch { snackbar.showSnackbar(vm.exportThresholds(uri), withDismissAction = true) }
-        }
-
-        fun openThresholds() {
-            vm.store.load()
-            vm.storeChanged()
-            thr = when (vm.store.state) {
-                ThresholdStore.State.OK -> Thr.Editor(vm.store.rules)
-                ThresholdStore.State.MISSING -> Thr.Editor(EvalDefs.DEFAULT_RULES)
-                else -> {
-                    vm.message = "The thresholds file couldn't be used, so these are the starting values."
-                    Thr.Editor(EvalDefs.DEFAULT_RULES)
-                }
+            val addFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+                if (uri != null) vm.addTree(uri)
             }
-        }
-
-        fun sharePdf() {
-            scope.launch {
-                val dir = File(ctx.cacheDir, "reports").apply { mkdirs() }
-                val f = File(dir, vm.reportName())
-                val err = try {
-                    f.outputStream().use { vm.writeReport(it) }
-                } catch (e: Exception) {
-                    e.message
+            val chooseExportFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+                if (uri != null) {
+                    vm.useExportFolder(uri)
+                    pendingExport?.let { vm.startExport(it.copy(folder = uri)) }
                 }
-                if (err != null) {
-                    snackbar.showSnackbar(err, withDismissAction = true)
-                    return@launch
-                }
-                val uri = FileProvider.getUriForFile(ctx, ctx.packageName + ".files", f)
-                shareUris(ctx, listOf(uri), "application/pdf", "Share the report")
+                pendingExport = null
             }
-        }
-
-        val inViewer = vm.currentId != null
-        val inCombined = vm.combinedIds != null
-        BackHandler(enabled = inViewer || inCombined) {
-            if (inCombined) vm.closeCombined()
-            else if (vm.pickStage > 0) vm.cancelPick() else vm.closeFile()
-        }
-
-        if (inCombined) {
-            CombinedViewerScreen(vm, snackbar)
-        } else if (inViewer && vm.currentEntry()?.isTable == true) {
-            TableViewerScreen(vm, snackbar)
-        } else if (inViewer) {
-            ViewerScreen(vm, snackbar,
-                onExport = { showExport = "selected" },
-                onThresholds = { openThresholds() },
-                onSavePdf = { savePdf.launch(vm.reportName()) },
-                onSharePdf = { sharePdf() })
-        } else {
-            FilesScreen(vm, snackbar,
-                onAddFiles = { addFiles.launch(arrayOf("*/*")) },
-                onAddFolder = { addFolder.launch(null) },
-                onExport = { showExport = if (vm.entries.any { it.checked && !it.isTable }) "checked" else "all" },
-                onThresholds = { openThresholds() })
-        }
-
-        // ---------------- export ----------------
-        showExport?.let { sc ->
-            ExportDialog(vm, sc,
-                onDismiss = { showExport = null },
-                onChooseFolder = { chooseExportFolder.launch(vm.exportFolder) },
-                onExport = { opts ->
-                    showExport = null
-                    if (opts.ids.isEmpty()) {
-                        vm.message = "There are no files to export."
-                    } else if (vm.exportFolder == null) {
-                        pendingExport = opts
-                        chooseExportFolder.launch(null)
+            val savePdf = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { uri ->
+                if (uri != null) scope.launch {
+                    val err = try {
+                        val os = ctx.contentResolver.openOutputStream(uri, "wt")
+                        if (os == null) "Couldn't create that file." else os.use { vm.writeReport(it) }
+                    } catch (e: Exception) {
+                        "Couldn't save the report: ${e.message}"
+                    }
+                    if (err != null) {
+                        snackbar.showSnackbar(err, withDismissAction = true)
                     } else {
-                        vm.startExport(opts.copy(folder = vm.exportFolder!!))
+                        val r = snackbar.showSnackbar("Saved the PDF report.", actionLabel = "Open", duration = SnackbarDuration.Long)
+                        if (r == SnackbarResult.ActionPerformed) openUri(ctx, uri, "application/pdf")
                     }
-                })
-        }
-        val prog by vm.exportProgress.collectAsState()
-        prog?.let { p ->
-            AlertDialog(
-                onDismissRequest = {},
-                title = { Text("Exporting CSV files") },
-                text = {
-                    Column {
-                        Text(if (p.name.isNotEmpty()) "${p.stage}\n${p.name}   (file ${p.fileIndex + 1} of ${p.count})" else p.stage)
-                        Spacer(Modifier.height(12.dp))
-                        LinearProgressIndicator(
-                            progress = { ((p.fileIndex + p.fraction) / maxOf(1, p.count)).coerceIn(0f, 1f) },
-                            modifier = Modifier.fillMaxWidth())
-                    }
-                },
-                confirmButton = { TextButton(onClick = { vm.cancelExport() }) { Text("Cancel") } },
-            )
-        }
-        vm.exportOutcome?.let { o ->
-            val nCsv = o.written.size
-            var text = "Wrote $nCsv CSV file${if (nCsv == 1) "" else "s"} from ${o.filesOk} .ssu file${if (o.filesOk == 1) "" else "s"}" +
-                " to the folder “${o.folderName}”."
-            if (o.cancelled) text = "Export cancelled. $text"
-            if (o.errors.isNotEmpty()) {
-                text += "\n\n${o.errors.size} file${if (o.errors.size == 1) "" else "s"} could not be exported:"
-                for ((n, e) in o.errors.take(8)) text += "\n  $n: $e"
+                }
             }
-            AlertDialog(
-                onDismissRequest = { vm.exportOutcome = null },
-                title = { Text(APP_NAME) },
-                text = { Text(text, modifier = Modifier.verticalScroll(rememberScrollState())) },
-                confirmButton = { TextButton(onClick = { vm.exportOutcome = null }) { Text("Close") } },
-                dismissButton = {
-                    if (o.written.isNotEmpty()) TextButton(onClick = {
-                        shareUris(ctx, o.written.map { it.first }, "text/csv", "Share the CSV files")
-                    }) { Text("Share") }
-                },
-            )
-        }
-
-        vm.notice?.let { (title, text) ->
-            AlertDialog(
-                onDismissRequest = { vm.notice = null },
-                title = { Text(title) },
-                text = { Text(text, modifier = Modifier.verticalScroll(rememberScrollState())) },
-                confirmButton = { TextButton(onClick = { vm.notice = null }) { Text("OK") } },
-            )
-        }
-
-        // ---------------- thresholds ----------------
-        when (val t = thr) {
-            is Thr.None -> {}
-            is Thr.Editor -> ThresholdsEditor(vm, t.rules,
-                onCancel = { thr = Thr.None },
-                onImport = { importThr.launch(arrayOf("*/*")) },
-                onExportFile = { exportThr.launch("thresholds.json") },
-                onSaved = {
-                    thr = Thr.None
+            val importThr = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+                if (uri != null) scope.launch {
+                    val msg = vm.importThresholds(uri)
                     vm.storeChanged()
-                    vm.message = "Thresholds saved."
-                })
+                    thr = Thr.None
+                    snackbar.showSnackbar(msg, withDismissAction = true, duration = SnackbarDuration.Long)
+                }
+            }
+            val exportThr = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+                if (uri != null) scope.launch { snackbar.showSnackbar(vm.exportThresholds(uri), withDismissAction = true) }
+            }
+
+            fun openThresholds() {
+                vm.store.load()
+                vm.storeChanged()
+                thr = when (vm.store.state) {
+                    ThresholdStore.State.OK -> Thr.Editor(vm.store.rules)
+                    ThresholdStore.State.MISSING -> Thr.Editor(EvalDefs.DEFAULT_RULES)
+                    else -> {
+                        vm.message = "The thresholds file couldn't be used, so these are the starting values."
+                        Thr.Editor(EvalDefs.DEFAULT_RULES)
+                    }
+                }
+            }
+
+            fun sharePdf() {
+                scope.launch {
+                    val dir = File(ctx.cacheDir, "reports").apply { mkdirs() }
+                    val f = File(dir, vm.reportName())
+                    val err = try {
+                        f.outputStream().use { vm.writeReport(it) }
+                    } catch (e: Exception) {
+                        e.message
+                    }
+                    if (err != null) {
+                        snackbar.showSnackbar(err, withDismissAction = true)
+                        return@launch
+                    }
+                    val uri = FileProvider.getUriForFile(ctx, ctx.packageName + ".files", f)
+                    shareUris(ctx, listOf(uri), "application/pdf", "Share the report")
+                }
+            }
+
+            val inViewer = vm.currentId != null
+            val inCombined = vm.combinedIds != null
+            BackHandler(enabled = inViewer || inCombined) {
+                if (inCombined) vm.closeCombined()
+                else if (vm.pickStage > 0) vm.cancelPick() else vm.closeFile()
+            }
+
+            if (inCombined) {
+                CombinedViewerScreen(vm, snackbar)
+            } else if (inViewer && vm.currentEntry()?.isTable == true) {
+                TableViewerScreen(vm, snackbar)
+            } else if (inViewer) {
+                ViewerScreen(vm, snackbar,
+                    onExport = { showExport = "selected" },
+                    onThresholds = { openThresholds() },
+                    onSavePdf = { savePdf.launch(vm.reportName()) },
+                    onSharePdf = { sharePdf() })
+            } else {
+                FilesScreen(vm, snackbar,
+                    onAddFiles = { addFiles.launch(arrayOf("*/*")) },
+                    onAddFolder = { addFolder.launch(null) },
+                    onExport = { showExport = if (vm.entries.any { it.checked && !it.isTable }) "checked" else "all" },
+                    onThresholds = { openThresholds() })
+            }
+
+            // ---------------- export ----------------
+            showExport?.let { sc ->
+                ExportDialog(vm, sc,
+                    onDismiss = { showExport = null },
+                    onChooseFolder = { chooseExportFolder.launch(vm.exportFolder) },
+                    onExport = { opts ->
+                        showExport = null
+                        if (opts.ids.isEmpty()) {
+                            vm.message = "There are no files to export."
+                        } else if (vm.exportFolder == null) {
+                            pendingExport = opts
+                            chooseExportFolder.launch(null)
+                        } else {
+                            vm.startExport(opts.copy(folder = vm.exportFolder!!))
+                        }
+                    })
+            }
+            val prog by vm.exportProgress.collectAsState()
+            prog?.let { p ->
+                AlertDialog(
+                    onDismissRequest = {},
+                    title = { Text("Exporting CSV files") },
+                    text = {
+                        Column {
+                            Text(if (p.name.isNotEmpty()) "${p.stage}\n${p.name}   (file ${p.fileIndex + 1} of ${p.count})" else p.stage)
+                            Spacer(Modifier.height(12.dp))
+                            LinearProgressIndicator(
+                                progress = { ((p.fileIndex + p.fraction) / maxOf(1, p.count)).coerceIn(0f, 1f) },
+                                modifier = Modifier.fillMaxWidth())
+                        }
+                    },
+                    confirmButton = { TextButton(onClick = { vm.cancelExport() }) { Text("Cancel") } },
+                )
+            }
+            vm.exportOutcome?.let { o ->
+                val nCsv = o.written.size
+                var text = "Wrote $nCsv CSV file${if (nCsv == 1) "" else "s"} from ${o.filesOk} .ssu file${if (o.filesOk == 1) "" else "s"}" +
+                    " to the folder “${o.folderName}”."
+                if (o.cancelled) text = "Export cancelled. $text"
+                if (o.errors.isNotEmpty()) {
+                    text += "\n\n${o.errors.size} file${if (o.errors.size == 1) "" else "s"} could not be exported:"
+                    for ((n, e) in o.errors.take(8)) text += "\n  $n: $e"
+                }
+                AlertDialog(
+                    onDismissRequest = { vm.exportOutcome = null },
+                    title = { Text(APP_NAME) },
+                    text = { Text(text, modifier = Modifier.verticalScroll(rememberScrollState())) },
+                    confirmButton = { TextButton(onClick = { vm.exportOutcome = null }) { Text("Close") } },
+                    dismissButton = {
+                        if (o.written.isNotEmpty()) TextButton(onClick = {
+                            shareUris(ctx, o.written.map { it.first }, "text/csv", "Share the CSV files")
+                        }) { Text("Share") }
+                    },
+                )
+            }
+
+            vm.notice?.let { (title, text) ->
+                AlertDialog(
+                    onDismissRequest = { vm.notice = null },
+                    title = { Text(title) },
+                    text = { Text(text, modifier = Modifier.verticalScroll(rememberScrollState())) },
+                    confirmButton = { TextButton(onClick = { vm.notice = null }) { Text("OK") } },
+                )
+            }
+
+            // ---------------- thresholds ----------------
+            when (val t = thr) {
+                is Thr.None -> {}
+                is Thr.Editor -> ThresholdsEditor(vm, t.rules,
+                    onCancel = { thr = Thr.None },
+                    onImport = { importThr.launch(arrayOf("*/*")) },
+                    onExportFile = { exportThr.launch("thresholds.json") },
+                    onSaved = {
+                        thr = Thr.None
+                        vm.storeChanged()
+                        vm.message = "Thresholds saved."
+                    })
+            }
         }
     }
 }
@@ -357,6 +381,7 @@ private fun FilesScreen(vm: AppViewModel, snackbar: SnackbarHostState, onAddFile
                         onExport: () -> Unit, onThresholds: () -> Unit) {
     var menu by remember { mutableStateOf(false) }
     var confirmRemoveAll by remember { mutableStateOf(false) }
+    var showLooks by remember { mutableStateOf(false) }
     val entries = vm.entries
     val nChecked = entries.count { it.checked && !it.isTable }
     val nCheckedAll = entries.count { it.checked }
@@ -376,6 +401,7 @@ private fun FilesScreen(vm: AppViewModel, snackbar: SnackbarHostState, onAddFile
                         IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, contentDescription = "More") }
                         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                             DropdownMenuItem(text = { Text("Add folder…") }, onClick = { menu = false; onAddFolder() })
+                            DropdownMenuItem(text = { Text("Appearance…") }, onClick = { menu = false; showLooks = true })
                             DropdownMenuItem(text = { Text("Plot checked files together") }, onClick = {
                                 menu = false
                                 vm.plotTogether(entries.filter { it.checked }.map { it.id })
@@ -405,10 +431,10 @@ private fun FilesScreen(vm: AppViewModel, snackbar: SnackbarHostState, onAddFile
                 verticalArrangement = Arrangement.Center,
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Text("Open battery snapshots", fontSize = 22.sp, color = Color(0xFF3C4043), textAlign = TextAlign.Center)
+                Text("Open battery snapshots", fontSize = 22.sp, color = Soft, textAlign = TextAlign.Center)
                 Spacer(Modifier.height(8.dp))
                 Text("Add .ssu battery files, .txt and .csv files, or zips of tool downloads, from your phone, Google Drive, email or WhatsApp. You can also share them to SSU Viewer from another app.",
-                    color = Color(0xFF80868B), textAlign = TextAlign.Center)
+                    color = Faint, textAlign = TextAlign.Center)
                 Spacer(Modifier.height(20.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Button(onClick = onAddFiles) { Text("Add files") }
@@ -420,6 +446,32 @@ private fun FilesScreen(vm: AppViewModel, snackbar: SnackbarHostState, onAddFile
                 items(entries, key = { it.id }) { e -> FileRow(vm, e) }
             }
         }
+    }
+    if (showLooks) {
+        AlertDialog(
+            onDismissRequest = { showLooks = false },
+            title = { Text("Appearance") },
+            text = {
+                Column {
+                    for ((id, label, note) in listOf(
+                        Triple(Looks.LIGHT_ID, "Light", "White, as before"),
+                        Triple(Looks.DARK_ID, "Dark", "Easier on the eyes at night"),
+                        Triple(Looks.PAPER_ID, "Newspaper", "Ink on cream paper, with serif type"),
+                        Triple(Looks.PHONE_ID, "Match the phone", "Light or dark, following the phone's dark-mode setting"),
+                    )) {
+                        Row(Modifier.fillMaxWidth().clickable { vm.useLook(id) }, verticalAlignment = Alignment.CenterVertically) {
+                            RadioButton(selected = vm.look == id, onClick = { vm.useLook(id) })
+                            Column(Modifier.padding(vertical = 6.dp)) {
+                                Text(label, fontWeight = FontWeight.SemiBold)
+                                Text(note, fontSize = 12.sp, color = Grey)
+                            }
+                        }
+                    }
+                    Text("PDF reports stay white so they print well.", fontSize = 12.sp, color = Grey, modifier = Modifier.padding(top = 8.dp))
+                }
+            },
+            confirmButton = { TextButton(onClick = { showLooks = false }) { Text("Done") } },
+        )
     }
     if (confirmRemoveAll) {
         AlertDialog(
@@ -444,14 +496,14 @@ private fun FileRow(vm: AppViewModel, e: Entry) {
             Text(e.name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (e.isTable) {
                 val info = e.info ?: e.error
-                if (info != null) Text(info, fontSize = 13.sp, color = Color(0xFF3C4043), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (info != null) Text(info, fontSize = 13.sp, color = Soft, maxLines = 1, overflow = TextOverflow.Ellipsis)
             } else {
                 val line2 = listOfNotNull(
                     h?.serial?.takeIf { it.isNotEmpty() }?.let { "Serial $it" },
                     h?.memo?.takeIf { it.isNotEmpty() },
                     h?.job?.takeIf { it.isNotEmpty() }?.let { "Job $it" },
                 ).joinToString("  ·  ")
-                if (line2.isNotEmpty()) Text(line2, fontSize = 13.sp, color = Color(0xFF3C4043), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (line2.isNotEmpty()) Text(line2, fontSize = 13.sp, color = Soft, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 val snap = h?.snapshotEpoch
                 if (snap != null) Text("Downloaded ${fmtTime(snap, vm.utc, false)}", fontSize = 12.sp, color = Grey)
             }
@@ -463,7 +515,7 @@ private fun FileRow(vm: AppViewModel, e: Entry) {
         }
         IconButton(onClick = { vm.remove(e.id) }) { Icon(Icons.Default.Close, contentDescription = "Remove", tint = Grey) }
     }
-    HorizontalDivider(color = Color(0xFFEEF0F2))
+    HorizontalDivider(color = Rule)
 }
 
 // ---------------------------------------------------------------------------
@@ -517,7 +569,7 @@ private fun ViewerScreen(vm: AppViewModel, snackbar: SnackbarHostState, onExport
                             if (layout == null) {
                                 DropdownMenuItem(text = { Text("Channels…") }, onClick = { menu = false; showChannels = true }, enabled = v != null)
                             }
-                            DropdownMenuItem(text = { Text("Custom plots…") }, onClick = { menu = false; showCustom = true }, enabled = v != null)
+                            DropdownMenuItem(text = { Text("Overlay & custom plots…") }, onClick = { menu = false; showCustom = true }, enabled = v != null)
                             if (layout != null) {
                                 DropdownMenuItem(text = { Text("One trace per plot") }, onClick = { menu = false; vm.setLayout(layoutKey, null) })
                             }
@@ -589,7 +641,7 @@ private fun ViewerScreen(vm: AppViewModel, snackbar: SnackbarHostState, onExport
             }
             Text(hint, fontSize = 13.sp,
                 fontWeight = if (vm.pickStage > 0 || cursorText.isNotEmpty()) FontWeight.SemiBold else FontWeight.Normal,
-                color = if (vm.pickStage > 0) Blue else Color(0xFF202124),
+                color = if (vm.pickStage > 0) Blue else Ink,
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp), maxLines = 1)
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                 when {
@@ -608,6 +660,7 @@ private fun ViewerScreen(vm: AppViewModel, snackbar: SnackbarHostState, onExport
                         @Suppress("UNUSED_VARIABLE") val sv = vm.storeVersion
                         val rules = vm.activeRules()
                         val panels = custom?.panels?.takeIf { it.isNotEmpty() }
+                        val plotPalette = LocalLook.current.plot
                         AndroidView(
                             modifier = Modifier.fillMaxSize(),
                             factory = { c ->
@@ -619,6 +672,7 @@ private fun ViewerScreen(vm: AppViewModel, snackbar: SnackbarHostState, onExport
                                 }
                             },
                             update = { pv ->
+                                pv.setPalette(plotPalette)
                                 pv.setData(v)
                                 pv.state.visible = visible.toList()
                                 pv.state.panels = panels
@@ -706,7 +760,7 @@ private fun ChannelsDialog(vm: AppViewModel, v: ViewData, onDismiss: () -> Unit)
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Checkbox(checked = c.type in vm.visible, onCheckedChange = { vm.setChannel(c.type, it) }, enabled = present)
-                        Text(v.series[c.type]?.name ?: c.name, color = if (present) Color(c.color) else Color(0xFFB0B4BA),
+                        Text(v.series[c.type]?.name ?: c.name, color = if (present) traceColor(c.color) else Disabled,
                             fontWeight = FontWeight.SemiBold)
                     }
                 }
@@ -757,7 +811,7 @@ private fun TableViewerScreen(vm: AppViewModel, snackbar: SnackbarHostState) {
                                 if (layout == null) {
                                     DropdownMenuItem(text = { Text("Columns…") }, onClick = { menu = false; showChannels = true }, enabled = canPlot)
                                 }
-                                DropdownMenuItem(text = { Text("Custom plots…") }, onClick = { menu = false; showCustom = true }, enabled = canPlot)
+                                DropdownMenuItem(text = { Text("Overlay & custom plots…") }, onClick = { menu = false; showCustom = true }, enabled = canPlot)
                                 if (layout != null) {
                                     DropdownMenuItem(text = { Text("One trace per plot") }, onClick = { menu = false; vm.setLayout(layoutKey, null) })
                                 }
@@ -803,13 +857,14 @@ private fun TableViewerScreen(vm: AppViewModel, snackbar: SnackbarHostState) {
                         else -> "Pinch to zoom · drag to pan · tap to read values · double-tap to fit"
                     }
                     Text(hint, fontSize = 13.sp, fontWeight = if (cursorText.isNotEmpty()) FontWeight.SemiBold else FontWeight.Normal,
-                        color = Color(0xFF202124), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        color = Ink, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp))
                     val visible = vm.tableVisible
                     val panels = custom?.panels?.takeIf { it.isNotEmpty() }
                     if (visible.isEmpty() && panels == null) {
                         Text("No columns are switched on. Tap ⋮ › Columns… to pick some.", color = Grey, modifier = Modifier.padding(24.dp))
                     } else {
+                        val plotPalette = LocalLook.current.plot
                         AndroidView(
                             modifier = Modifier.fillMaxSize(),
                             factory = { c ->
@@ -819,6 +874,7 @@ private fun TableViewerScreen(vm: AppViewModel, snackbar: SnackbarHostState) {
                                 }
                             },
                             update = { pv ->
+                                pv.setPalette(plotPalette)
                                 pv.setData(tv)
                                 pv.state.visible = visible.toList()
                                 pv.state.panels = panels
@@ -878,7 +934,7 @@ private fun CombinedViewerScreen(vm: AppViewModel, snackbar: SnackbarHostState) 
                             if (layout == null) {
                                 DropdownMenuItem(text = { Text("Columns…") }, onClick = { menu = false; showColumns = true }, enabled = d != null)
                             }
-                            DropdownMenuItem(text = { Text("Custom plots…") }, onClick = { menu = false; showCustom = true }, enabled = d != null)
+                            DropdownMenuItem(text = { Text("Overlay & custom plots…") }, onClick = { menu = false; showCustom = true }, enabled = d != null)
                             if (layout != null) {
                                 DropdownMenuItem(text = { Text("One trace per plot") }, onClick = { menu = false; vm.setLayout(layoutKey, null) })
                             }
@@ -912,7 +968,7 @@ private fun CombinedViewerScreen(vm: AppViewModel, snackbar: SnackbarHostState) 
                         else -> "Pinch to zoom · drag to pan · tap to read values · double-tap to fit"
                     },
                         fontSize = 13.sp, fontWeight = if (cursorText.isNotEmpty()) FontWeight.SemiBold else FontWeight.Normal,
-                        color = Color(0xFF202124), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        color = Ink, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp))
                     val visible = vm.combinedVisible
                     val panels = custom?.panels?.takeIf { it.isNotEmpty() }
@@ -921,6 +977,7 @@ private fun CombinedViewerScreen(vm: AppViewModel, snackbar: SnackbarHostState) 
                             modifier = Modifier.padding(24.dp))
                     } else {
                         val utc = vm.utc
+                        val plotPalette = LocalLook.current.plot
                         AndroidView(
                             modifier = Modifier.fillMaxSize(),
                             factory = { c ->
@@ -930,6 +987,7 @@ private fun CombinedViewerScreen(vm: AppViewModel, snackbar: SnackbarHostState) 
                                 }
                             },
                             update = { pv ->
+                                pv.setPalette(plotPalette)
                                 pv.setData(d, keepView = true)
                                 pv.state.visible = visible.toList()
                                 pv.state.panels = panels
@@ -959,7 +1017,7 @@ private fun CombinedViewerScreen(vm: AppViewModel, snackbar: SnackbarHostState) 
                             val on = key in vm.combinedVisible
                             Row(Modifier.fillMaxWidth().clickable { vm.setCombinedChannel(key, !on) }, verticalAlignment = Alignment.CenterVertically) {
                                 Checkbox(checked = on, onCheckedChange = { vm.setCombinedChannel(key, it) })
-                                Text(s.name + if (s.unit.isNotEmpty()) " (${s.unit})" else "", color = Color(s.color), fontWeight = FontWeight.SemiBold)
+                                Text(s.name + if (s.unit.isNotEmpty()) " (${s.unit})" else "", color = traceColor(s.color), fontWeight = FontWeight.SemiBold)
                             }
                         }
                     }
@@ -978,7 +1036,7 @@ private fun CombinedViewerScreen(vm: AppViewModel, snackbar: SnackbarHostState) 
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
                     Text("Move a file's times if its clock was off or set to another time zone. Times in .txt and .csv files " +
-                        "are read as this phone's local time.", fontSize = 13.sp, color = Color(0xFF3C4043))
+                        "are read as this phone's local time.", fontSize = 13.sp, color = Soft)
                     for ((i, f) in d.files.withIndex()) {
                         val sh = vm.combinedShift(i)
                         val a = Math.abs(sh)
@@ -1017,7 +1075,7 @@ private fun TextTable(t: com.ssuviewer.core.TextView) {
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)) {
                 items(t.lines.size) { i ->
                     Text(t.lines[i], fontFamily = FontFamily.Monospace, fontSize = 12.sp, softWrap = false, maxLines = 1,
-                        color = Color(0xFF202124))
+                        color = Ink)
                 }
             }
         }
@@ -1065,7 +1123,7 @@ private fun TableInfoDialog(vm: AppViewModel, onDismiss: () -> Unit) {
                         Text(value, fontSize = 14.sp)
                     }
                 }
-                for (n in notes) Text(n, color = Color(0xFF3C4043), fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
+                for (n in notes) Text(n, color = Soft, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
             }
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } },
@@ -1085,7 +1143,7 @@ private fun TableColumnsDialog(vm: AppViewModel, tv: TableView, onDismiss: () ->
                     Row(Modifier.fillMaxWidth().clickable { vm.setTableChannel(key, !on) }, verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(checked = on, onCheckedChange = { vm.setTableChannel(key, it) })
                         Column {
-                            Text(s.name + if (s.unit.isNotEmpty()) " (${s.unit})" else "", color = Color(s.color), fontWeight = FontWeight.SemiBold)
+                            Text(s.name + if (s.unit.isNotEmpty()) " (${s.unit})" else "", color = traceColor(s.color), fontWeight = FontWeight.SemiBold)
                             if (key in tv.counterKeys) Text("only counts up (record numbers, totals)", fontSize = 12.sp, color = Grey)
                         }
                     }
@@ -1132,7 +1190,7 @@ private fun ResultsPanel(vm: AppViewModel, onSavePdf: () -> Unit, onSharePdf: ()
                         else -> Text("No data", color = Grey)
                     }
                 }
-                HorizontalDivider(color = Color(0xFFEEF0F2))
+                HorizontalDivider(color = Rule)
             }
         }
         Section("Run summary")
@@ -1299,7 +1357,7 @@ private fun ThresholdsEditor(vm: AppViewModel, initial: List<Rule>, onCancel: ()
     }
 
     Dialog(onDismissRequest = { if (!saving) onCancel() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(Modifier.fillMaxSize(), color = Color.White) {
+        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
             Column(Modifier.fillMaxSize().imePadding()) {
                 TopAppBar(
                     navigationIcon = { IconButton(onClick = onCancel, enabled = !saving) { Icon(Icons.Default.Close, contentDescription = "Cancel") } },
@@ -1319,7 +1377,7 @@ private fun ThresholdsEditor(vm: AppViewModel, initial: List<Rule>, onCancel: ()
                 if (saving) LinearProgressIndicator(Modifier.fillMaxWidth())
                 Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 12.dp)) {
                     Text("A run fails when any of these checks reaches its limit. Shock readings are counted every 8 seconds; " +
-                        "vibration time adds up every reading at or above the level.", fontSize = 13.sp, color = Color(0xFF3C4043),
+                        "vibration time adds up every reading at or above the level.", fontSize = 13.sp, color = Soft,
                         modifier = Modifier.padding(vertical = 8.dp))
                     error?.let { Text(it, color = Red, fontSize = 13.sp, modifier = Modifier.padding(bottom = 6.dp)) }
                     for (r in rows) RuleCard(r, onRemove = { rows.remove(r) })
@@ -1462,6 +1520,7 @@ private const val FORMULA_SWATCH = 0xFF00838F.toInt()
 private fun CustomPlotsEditor(vm: AppViewModel, data: PlotData, layoutKey: String, initial: Layout?, shownKeys: List<String>,
                               onClose: () -> Unit) {
     LaunchedEffect(Unit) { vm.loadTemplates() }
+    val look = LocalLook.current
     val formulas = remember { mutableStateListOf<FormulaEdit>().apply { initial?.formulas?.forEach { add(FormulaEdit.of(it)) } } }
     val plots = remember {
         mutableStateListOf<PlotEdit>().apply {
@@ -1491,9 +1550,9 @@ private fun CustomPlotsEditor(vm: AppViewModel, data: PlotData, layoutKey: Strin
     }
 
     fun colorOf(r: TraceRef): Color {
-        if (r.file == TraceRef.FORMULA) return Color(FORMULA_SWATCH)
-        val k = data.keyFor(r) ?: return Grey
-        return data.series[k]?.let { Color(it.color) } ?: Grey
+        if (r.file == TraceRef.FORMULA) return Color(look.trace(FORMULA_SWATCH))
+        val k = data.keyFor(r) ?: return look.grey
+        return data.series[k]?.let { Color(look.trace(it.color)) } ?: look.grey
     }
 
     /** Point everything that used a formula's old name at its new one. */
@@ -1571,7 +1630,7 @@ private fun CustomPlotsEditor(vm: AppViewModel, data: PlotData, layoutKey: Strin
 
     val scroll = rememberScrollState()
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(Modifier.fillMaxSize(), color = Color.White) {
+        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
             Column(Modifier.fillMaxSize().imePadding()) {
                 TopAppBar(
                     navigationIcon = { IconButton(onClick = onClose) { Icon(Icons.Default.Close, contentDescription = "Cancel") } },
@@ -1586,7 +1645,7 @@ private fun CustomPlotsEditor(vm: AppViewModel, data: PlotData, layoutKey: Strin
                 )
                 Column(Modifier.weight(1f).verticalScroll(scroll).padding(horizontal = 12.dp)) {
                     Text("Put several traces in one plot to overlay them; a second unit gets its own scale on the right. " +
-                        "X–Y plots use the time range on screen.", fontSize = 13.sp, color = Color(0xFF3C4043),
+                        "X–Y plots use the time range on screen.", fontSize = 13.sp, color = Soft,
                         modifier = Modifier.padding(vertical = 8.dp))
                     error?.let { Text(it, color = Red, fontSize = 13.sp, modifier = Modifier.padding(bottom = 6.dp)) }
 
@@ -1645,7 +1704,7 @@ private fun CustomPlotsEditor(vm: AppViewModel, data: PlotData, layoutKey: Strin
                     HorizontalDivider(Modifier.padding(vertical = 8.dp))
                     Text("Formulas", fontWeight = FontWeight.Bold, fontSize = 15.sp)
                     Text("A formula makes a new trace from two others (or a trace and a number). Δ is the gap between them, |A − B|. " +
-                        "When B is logged at other times, it's read at A's times.", fontSize = 13.sp, color = Color(0xFF3C4043),
+                        "When B is logged at other times, it's read at A's times.", fontSize = 13.sp, color = Soft,
                         modifier = Modifier.padding(vertical = 4.dp))
                     for ((i, f) in formulas.withIndex()) {
                         Card(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
@@ -1691,7 +1750,7 @@ private fun CustomPlotsEditor(vm: AppViewModel, data: PlotData, layoutKey: Strin
                     HorizontalDivider(Modifier.padding(vertical = 8.dp))
                     Text("Templates", fontWeight = FontWeight.Bold, fontSize = 15.sp)
                     Text("Saved in the app. A template works on any file with traces of the same names.", fontSize = 13.sp,
-                        color = Color(0xFF3C4043), modifier = Modifier.padding(vertical = 4.dp))
+                        color = Soft, modifier = Modifier.padding(vertical = 4.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(onClick = { if (build() != null) saveAs = lastTemplate }) { Text("Save as template…") }
                         OutlinedButton(onClick = { showTemplates = true }) { Text("Use a template…") }
@@ -1797,7 +1856,7 @@ private fun TracePicker(title: String, options: List<TraceOption>, multi: Boolea
                         } else {
                             RadioButton(selected = false, onClick = { onDone(listOf(o.ref)) })
                         }
-                        Text(o.label + if (o.unit.isNotEmpty()) " (${o.unit})" else "", color = Color(o.color), fontWeight = FontWeight.SemiBold)
+                        Text(o.label + if (o.unit.isNotEmpty()) " (${o.unit})" else "", color = traceColor(o.color), fontWeight = FontWeight.SemiBold)
                     }
                 }
             }

@@ -142,6 +142,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var templates by mutableStateOf<List<Template>>(emptyList()); private set
     private var templatesLoaded = false
 
+    /** Light, dark, newspaper or follow the phone. */
+    var look by mutableStateOf(prefs.getString("look", Looks.LIGHT_ID) ?: Looks.LIGHT_ID); private set
+
+    fun useLook(id: String) {
+        look = id
+        prefs.edit().putString("look", id).apply()
+    }
+
     /** A message that needs reading, shown in a dialog: (title, text). */
     var notice by mutableStateOf<Pair<String, String>?>(null)
 

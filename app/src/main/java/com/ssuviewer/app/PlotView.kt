@@ -92,6 +92,39 @@ class PlotRenderer(private val unit: Float) {
     private val ring = Paint().apply { style = Paint.Style.STROKE; strokeWidth = 1.6f * unit; isAntiAlias = true }
     private val titleText = Paint().apply { color = 0xFF3C4043.toInt(); textSize = 11f * unit; isAntiAlias = true; typeface = Typeface.DEFAULT_BOLD }
 
+    /** The colours (Light, Dark or Newspaper). The PDF report keeps the light ones. */
+    var palette: PlotPalette = Looks.PLOT_LIGHT
+        set(p) {
+            field = p
+            applyPalette()
+        }
+
+    private fun applyPalette() {
+        val p = palette
+        bg.color = p.bg
+        grid.color = p.grid
+        frame.color = p.frame
+        axisText.color = p.axisText
+        valueText.color = p.valueText
+        unitText.color = p.unitText
+        titleText.color = p.titleText
+        labelBg.color = p.labelBg
+        runFill.color = p.runFill
+        runEdge.color = p.runEdge
+        pickLine.color = p.pick
+        ruleLine.color = p.rule
+        cursorLine.color = p.cursor
+        val plain = if (p.serif) Typeface.SERIF else Typeface.DEFAULT
+        val bold = if (p.serif) Typeface.create(Typeface.SERIF, Typeface.BOLD) else Typeface.DEFAULT_BOLD
+        axisText.typeface = plain
+        valueText.typeface = plain
+        unitText.typeface = plain
+        nameText.typeface = bold
+        titleText.typeface = bold
+    }
+
+    private fun tc(c: Int): Int = palette.trace(c)
+
     // column scratch space
     private var cHas = BooleanArray(0)
     private var cGap = BooleanArray(0)
@@ -242,7 +275,7 @@ class PlotRenderer(private val unit: Float) {
         if (p.title.isNotEmpty()) item(p.title, titleText, "", valueText)
         val cms = st.cursorMs
         for (s in p.ys) {
-            nameText.color = s.color
+            nameText.color = tc(s.color)
             val side = when {
                 units.size < 2 -> ""
                 s.unit == units[0] -> ""
@@ -301,9 +334,10 @@ class PlotRenderer(private val unit: Float) {
         // the data
         for (s in p.ys) {
             val sc = scales[s.unit] ?: continue
-            line.color = s.color
-            dot.color = s.color
-            bar.color = Color.argb(if (p.ys.size > 1) 150 else 200, Color.red(s.color), Color.green(s.color), Color.blue(s.color))
+            val col = tc(s.color)
+            line.color = col
+            dot.color = col
+            bar.color = Color.argb(if (p.ys.size > 1) 150 else 200, Color.red(col), Color.green(col), Color.blue(col))
             val agg = aggregate(s, st.startMs, st.endMs, ncols, pxPerMs)
             drawSeries(canvas, s, r, st, ncols, pxPerMs, agg) { v -> yOf(sc, v) }
         }
@@ -383,7 +417,7 @@ class PlotRenderer(private val unit: Float) {
         for ((k, s) in p.ys.withIndex()) {
             val sc = scales[s.unit] ?: continue
             val a = pts[k]
-            dot.color = s.color
+            dot.color = tc(s.color)
             if (total <= 4000) {
                 var i = 0
                 while (i < a.size) {
@@ -418,7 +452,7 @@ class PlotRenderer(private val unit: Float) {
                 if (j < 0 || s.v[j].isNaN()) continue
                 val xvv = Align.valueAt(xs, s.t[j], Align.tolerance(xs))
                 if (xvv.isNaN()) continue
-                ring.color = s.color
+                ring.color = tc(s.color)
                 canvas.drawCircle(xOfV(xvv.toDouble()), yOf(sc, s.v[j].toDouble()), 5f * unit, ring)
             }
         }
@@ -701,6 +735,12 @@ class PlotView(context: Context) : View(context) {
     var onCursor: ((String) -> Unit)? = null
 
     private var dataRef: PlotData? = null
+
+    fun setPalette(p: PlotPalette) {
+        if (renderer.palette === p) return
+        renderer.palette = p
+        invalidate()
+    }
 
     /** keepView: new data for the same plots (a file's times shifted): stay where the view is. */
     fun setData(data: PlotData?, keepView: Boolean = false) {
