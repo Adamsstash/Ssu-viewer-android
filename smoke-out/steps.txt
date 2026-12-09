@@ -1,0 +1,152 @@
+== install and set up
+  device {'model': 'sdk_gphone64_x86_64', 'release': '14', 'sdk': '34', 'heapsize': '576m', 'heapgrowthlimit': '192m', 'screen': '1080x2400'}
+  app cache: total 6040 | drwxrwsrwx 2 u0_a192 u0_a192_cache    4096 2026-12-09 23:07 . | drwxrws--x 3 u0_a192 u0_a192_cache    4096 2026-12-09 23:07 .. | -rw-rw-rw- 1 u0_a192 u0_a192_cache  995937 2026-12-09 23:07 test-a.ssu | -rw-rw-rw- 1 u0_a192 u0_a192_cache 2962490 2026-12-09 23:07 test-big.ssu | -rw-rw-rw- 1 u0_a192 u0_a192_cache 2191341 2026-12-09 23:07 test-tool.zip
+  intent filters: {'VIEW zip': True, 'VIEW x-zip-compressed': True, 'VIEW octet-stream': True, 'VIEW text/xml': True, 'SEND zip': True, 'SEND_MULTIPLE any': True}
+  !! the app isn't running after this step
+== first launch
+  screenshot 01_files_empty.png
+== open a tool download zip with .txt files
+  Starting: Intent { act=android.intent.action.VIEW dat=content://com.ssuviewer.app.files/... typ=application/zip cmp=com.ssuviewer.app/.MainActivity } | Warning: Activity not started, intent has been delivered to currently running top-most instance. | Status: ok | LaunchState: UNKNOWN (0) | Activity:
+  message: Added 1 .ssu file and 5 .txt/.csv files from Post_Run_Test.zip. Skipped 1 other file in the zip (like Batt0001.raw).
+  screenshot 02_tool_zip_list.png
+  screenshot 03_tool_zip_list_rows.png
+== custom plots: formula, overlay, X-Y, template
+  tap 'BM-7.ssu' at 234,1463
+  tap 'More' at 1006,212
+  tap 'Overlay & custom plots…' at 777,485
+  screenshot 04_custom_editor.png
+  tap 'Current (mA)' at 418,634
+  tap '÷' at 532,2144
+  screenshot 05_custom_formula.png
+  screenshot 06_custom_picker.png
+  tap 'Add' at 821,2183
+  tap 'Temp (°C)' at 393,786
+  tap 'Add' at 821,2183
+  screenshot 07_custom_xy_card.png
+  tap 'Save' at 821,1411
+  tap 'Apply' at 989,212
+  screenshot 08_custom_applied.png
+  screenshot 09_custom_cursor.png
+  screenshot 10_custom_scrolled.png
+  tap 'Back' at 74,212
+== templates from a .txt file
+  tap 'More' at 1006,212
+  tap 'Overlay & custom plots…' at 821,485
+  screenshot 11_templates_list.png
+  tap 'Close' at 818,1435
+  tap 'Cancel' at 74,212
+  tap 'Back' at 74,212
+== appearance: dark and newspaper
+  tap 'More' at 1006,212
+  tap 'Appearance…' at 685,485
+  tap 'Dark' at 348,1041
+  screenshot 12_look_dark_dialog.png
+  tap 'Done' at 821,1666
+  screenshot 13_look_dark_list.png
+  tap 'BM-7.ssu' at 234,1463
+  screenshot 14_look_dark_viewer.png
+  tap 'Back' at 74,212
+  screenshot 15_look_dark_table.png
+  tap 'More' at 1006,212
+  tap 'Overlay & custom plots…' at 821,485
+  screenshot 16_look_dark_editor.png
+  tap 'Cancel' at 74,212
+  tap 'Back' at 74,212
+  tap 'More' at 1006,212
+  tap 'Appearance…' at 685,485
+  tap 'Newspaper' at 402,1179
+  screenshot 17_look_paper_dialog.png
+  tap 'Done' at 819,1666
+  screenshot 18_look_paper_list.png
+  tap 'BM-7.ssu' at 235,1463
+  screenshot 19_look_paper_viewer.png
+  tap 'Back' at 74,212
+  screenshot 20_look_paper_table.png
+  tap 'More' at 1006,212
+  tap 'Overlay & custom plots…' at 806,485
+  screenshot 21_look_paper_editor.png
+  tap 'Cancel' at 74,212
+  tap 'Back' at 74,212
+  tap 'More' at 1006,212
+  tap 'Appearance…' at 678,485
+  tap 'Light' at 359,903
+  tap 'Done' at 821,1666
+{
+  "steps": [
+    {
+      "step": "install and set up",
+      "ok": true,
+      "error": "",
+      "seconds": 6.8,
+      "app_running": false
+    },
+    {
+      "step": "first launch",
+      "ok": true,
+      "error": "",
+      "seconds": 7.6,
+      "app_running": true
+    },
+    {
+      "step": "open a tool download zip with .txt files",
+      "ok": true,
+      "error": "",
+      "seconds": 11.7,
+      "app_running": true
+    },
+    {
+      "step": "custom plots: formula, overlay, X-Y, template",
+      "ok": true,
+      "error": "",
+      "seconds": 193.1,
+      "app_running": true
+    },
+    {
+      "step": "templates from a .txt file",
+      "ok": true,
+      "error": "",
+      "seconds": 37.1,
+      "app_running": true
+    },
+    {
+      "step": "appearance: dark and newspaper",
+      "ok": true,
+      "error": "",
+      "seconds": 120.4,
+      "app_running": true
+    }
+  ],
+  "notes": {
+    "device": {
+      "model": "sdk_gphone64_x86_64",
+      "release": "14",
+      "sdk": "34",
+      "heapsize": "576m",
+      "heapgrowthlimit": "192m",
+      "screen": "1080x2400"
+    },
+    "intent_filters": {
+      "VIEW zip": true,
+      "VIEW x-zip-compressed": true,
+      "VIEW octet-stream": true,
+      "VIEW text/xml": true,
+      "SEND zip": true,
+      "SEND_MULTIPLE any": true
+    },
+    "tool_zip_message": "Added 1 .ssu file and 5 .txt/.csv files from Post_Run_Test.zip. Skipped 1 other file in the zip (like Batt0001.raw).",
+    "tool_zip_list": [
+      "Batt0001.txt",
+      "ShVb0001.txt",
+      "Temp0001.txt",
+      "Evnt0001.txt",
+      "Gama0001.txt",
+      "BM-7.ssu"
+    ],
+    "formula_name": "Current \u00f7 1000",
+    "template_message": "Saved in the app. A template works on any file with traces of the same names.",
+    "templates_listed": [
+      "Battery check"
+    ],
+    "crash_buffer_lines": 0
+  }
+}
