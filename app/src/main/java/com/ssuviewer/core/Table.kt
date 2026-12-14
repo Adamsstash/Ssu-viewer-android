@@ -573,8 +573,24 @@ class Table(
     val truncated: Boolean,
     /** Title lines above the header ("Battery: 1188322"). */
     val preamble: List<String>,
+    /**
+     * Long format, one reading per row with a text column saying what was read ("Telem Variable",
+     * "Value"): these value columns are split into one trace per item. Empty for ordinary tables.
+     */
+    val splitCols: List<Int> = emptyList(),
+    /** How many traces the split gives. */
+    val splitSeries: Int = 0,
+    /** Long format with only a reading or two of each item (a list of settings): shown as text, not plotted. */
+    val listLike: Boolean = false,
 ) {
     val numberCols: List<Int> get() = kinds.indices.filter { kinds[it] == ColKind.NUMBER && values[it] != null && it != xCol }
+
+    /** Traces there are to plot (record numbers and the like not counted). */
+    val plotCount: Int get() = when {
+        listLike -> 0
+        splitCols.isNotEmpty() -> splitSeries + numberCols.count { !counters[it] && it !in splitCols }
+        else -> numberCols.count { !counters[it] }
+    }
 
     fun delimiterName(): String = when (delimiter) {
         '\t' -> "Tab-separated"
@@ -587,7 +603,20 @@ class Table(
 
     companion object {
         const val MAX_ROWS = 3_000_000
-        private val COUNTER_NAME = Regex("^(record|rec|sub ?record|row|index|idx|no|num|number|sample|line|item|seq|sequence|entry|point|pt)\\s*(#|no\\.?|num|number|index)?\\s*$|^#$|^(record|rec|row|sample|sub record)\\s*#")
+        private val COUNTER_NAME = Regex("^(record|rec|sub ?record|row|index|idx|no|num|number|sample|line|item|seq|sequence|entry|point|pt)\\s*(#|no\\.?|num|number|index)?\\s*$|^#$|^(record|rec|row|sample|sub record)\\s*#|^(clock\\s*)?ticks?(\\s*count)?$")
+        /** Units written out in words, shown the short way. */
+        private val UNIT_ALIAS = mapOf(
+            "degrees" to "°", "degree" to "°", "deg" to "°", "degs" to "°",
+            "celsius" to "°C", "celcius" to "°C", "degc" to "°C", "deg c" to "°C", "deg. c" to "°C",
+            "fahrenheit" to "°F", "degf" to "°F", "deg f" to "°F", "deg. f" to "°F",
+        )
+        /** Long format: the text column names what each row's reading is. */
+        private val ITEM_NAME = Regex("variable|\\bitem\\b|parameter|mnemonic|channel|measurement|quantity|signal|property|\\btag\\b|\\bname\\b")
+        private val VALUE_NAME = Regex("value|reading")
+        /** Items that are bookkeeping (sync words, sequence ids, on/off states): listed after the readings. */
+        val HOUSEKEEPING = Regex("sync|sequence|\\bseq\\b|\\bid\\b|state|status|\\bmsg\\b|message|flag")
+        /** One field holding "Key: value". */
+        private val META_ONE = Regex("^[A-Za-z][^:,;]{0,60}:\\s+\\S")
         private val UNIT_IN_NAME = Regex("^(.*?)[\\s_]*[(\\[]([^()\\[\\]]{1,16})[)\\]]\\s*$")
         private val UNIT_WORDS = setOf(
             "s", "sec", "secs", "second", "seconds", "ms", "min", "mins", "minutes", "h", "hr", "hrs", "hour", "hours",
@@ -639,9 +668,23 @@ class Table(
             val dp = DateParse.Out()
 
             // ---- 2. find where the data starts (title lines and a header row may come first)
+            /**
+             * After a split: is this a label and its value above the table, like "Software Version:, 5.4.7.0"
+             * or "Gamma 1 API Scale: 0"? Those are never data, or a header, even with a number in them.
+             */
+            fun isMetaSplit(): Boolean {
+                var first = -1
+                var filled = 0
+                for (k in 0 until fs.count) if (!fs.isEmpty(k)) { if (first < 0) first = k; filled++ }
+                if (first < 0) return false
+                val f = fs[first].trim()
+                if (f.length >= 2 && f.endsWith(':') && f.any { it.isLetter() }) return true
+                return filled == 1 && META_ONE.containsMatchIn(f)
+            }
             fun isData(l: String): Boolean {
                 if (l.isBlank()) return false
                 fs.split(l)
+                if (isMetaSplit()) return false
                 var nonEmpty = 0
                 var good = 0
                 for (k in 0 until fs.count) {
@@ -673,17 +716,31 @@ class Table(
             }
             if (firstData < 0) firstData = (0 until scan).firstOrNull { lines[it].isNotBlank() } ?: 0
 
-            // typical number of fields in the data
+            // typical number of fields in the data; also not counting empty fields at the end
+            // (rows written with trailing commas: ",,,,,,")
+            fun filledCount(): Int {
+                var c = fs.count
+                while (c > 0 && fs.isEmpty(c - 1)) c--
+                return c
+            }
             val counts = HashMap<Int, Int>()
+            val filledCounts = HashMap<Int, Int>()
             i = firstData
             var got = 0
             while (i < n && got < 500) {
                 val l = lines[i]
-                if (l.isNotBlank()) { counts[fs.split(l).count] = (counts[fs.count] ?: 0) + 1; got++ }
+                if (l.isNotBlank()) {
+                    counts[fs.split(l).count] = (counts[fs.count] ?: 0) + 1
+                    val fc = filledCount()
+                    filledCounts[fc] = (filledCounts[fc] ?: 0) + 1
+                    got++
+                }
                 i++
             }
             val dominant = counts.maxByOrNull { it.value }?.key ?: 1
             val maxCount = counts.keys.maxOrNull() ?: 1
+            val domFilled = filledCounts.maxByOrNull { it.value }?.key ?: 1
+            val maxFilled = filledCounts.keys.maxOrNull() ?: 1
 
             // header (and units) rows: the non-data lines just above the data
             var header = -1
@@ -695,7 +752,17 @@ class Table(
             }
             fun fieldsOk(k: Int): Boolean {
                 val c = fs.split(lines[k]).count
-                return c >= 2 && c >= dominant - 2 && c <= maxCount + 2 || (dominant == 1 && c == 1)
+                if (isMetaSplit()) return false
+                if (c >= 2 && c >= dominant - 2 && c <= maxCount + 2 || (dominant == 1 && c == 1)) return true
+                val cf = filledCount()
+                if (cf >= 2 && cf >= domFilled - 2 && cf <= maxFilled + 2) return true
+                // A header can name more columns than the rows fill (a gamma log's unused sector
+                // columns): fine if it names every column the rows do use.
+                if (domFilled >= 2 && cf > maxFilled + 2) {
+                    for (j in 0 until domFilled) if (fs.isEmpty(j) || !fs.num(j, groupComma, decimalComma).isNaN()) return false
+                    return true
+                }
+                return false
             }
             val p1 = prevLine(firstData)
             if (p1 >= 0 && fieldsOk(p1)) {
@@ -728,6 +795,7 @@ class Table(
                 // Tool software writes units like "𝘨" (a maths italic g); NFKC turns those into plain letters.
                 unitList[k] = java.text.Normalizer.normalize(unitList[k], java.text.Normalizer.Form.NFKC)
                 names[k] = java.text.Normalizer.normalize(names[k], java.text.Normalizer.Form.NFKC)
+                UNIT_ALIAS[unitList[k].lowercase()]?.let { unitList[k] = it }
             }
             // make names unique
             val seenNames = HashMap<String, Int>()
@@ -924,14 +992,53 @@ class Table(
             for (k in 0 until minOf(preEnd, 50)) {
                 val l = lines[k]
                 if (l.isBlank()) continue
-                val t = fs.split(l).let { f -> (0 until f.count).map { f[it] }.filter { it.isNotEmpty() }.joinToString("  ") }
-                if (t.isNotEmpty() && pre.size < 6) pre.add(if (t.length > 160) t.substring(0, 160) + "…" else t)
+                fs.split(l)
+                val parts = (0 until fs.count).map { fs[it].trim().trim('\u00A0') }.filter { it.isNotEmpty() }
+                // labels with nothing after them ("Operator:", "Job: Run:") say nothing
+                if (parts.isEmpty() || parts.all { it.endsWith(':') }) continue
+                val sb = StringBuilder()
+                for ((j, p) in parts.withIndex()) {
+                    if (j > 0) sb.append(if (parts[j - 1].endsWith(':')) " " else "  ")
+                    sb.append(p)
+                }
+                val t = sb.toString()
+                if (pre.size < 16) pre.add(if (t.length > 160) t.substring(0, 160) + "…" else t)
+            }
+            // ---- 7. long format: one reading per row, a text column saying what was read
+            //      ("Telem Variable" + "Value"). Each item gets a trace of its own; with only a reading or
+            //      two of each (a list of settings) the table is better read as text.
+            var splitCols = emptyList<Int>()
+            var splitSeries = 0
+            var listLike = false
+            val lab = labels
+            if (lab != null && labelCol >= 0 && ITEM_NAME.containsMatchIn(names[labelCol].lowercase())) {
+                val vc = numCols.filter { k -> k != xCol && !counters[k] && VALUE_NAME.containsMatchIn(names[k].lowercase()) }
+                if (vc.isNotEmpty()) {
+                    val items = HashMap<String, IntArray>()     // item -> readings in each value column
+                    for (r in 0 until rows) {
+                        val item = lab[r] ?: continue
+                        var a: IntArray? = null
+                        for ((j, k) in vc.withIndex()) {
+                            if (vals[k]!![r].isNaN()) continue
+                            if (a == null) a = items.getOrPut(item) { IntArray(vc.size) }
+                            a[j]++
+                        }
+                    }
+                    val readings = items.values.sumOf { it[0] }
+                    if (items.isNotEmpty()) {
+                        if (items.size <= 200 && readings >= items.size * 3) {
+                            splitCols = vc
+                            splitSeries = items.values.sumOf { a -> a.count { it > 0 } }
+                        } else listLike = true
+                    }
+                }
             }
             return Table(
                 delimiter = delim, names = names, units = unitList, kinds = kinds, headerLine = header, unitsLine = units,
                 firstDataLine = firstData, rows = rows, xKind = xKind, xCol = xCol, xCol2 = xCol2, xName = xName, x = x,
                 values = vals, counters = counters, labelCol = if (labels != null) labelCol else -1, labels = labels,
                 dayFirst = dayFirst, lineCount = n, charset = lines.charsetName, truncated = truncated, preamble = pre,
+                splitCols = splitCols, splitSeries = splitSeries, listLike = listLike,
             )
         }
 
@@ -991,7 +1098,7 @@ class Table(
 
         /** One line for the file list: "Tab-separated · 1,451 rows · 3 to plot". */
         fun summary(t: Table, rows: Int = t.rows): String {
-            val plot = t.numberCols.count { !t.counters[it] }
+            val plot = t.plotCount
             val parts = ArrayList<String>()
             parts += t.delimiterName()
             parts += String.format(java.util.Locale.US, "%,d row%s", rows, if (rows == 1) "" else "s")
@@ -1003,6 +1110,7 @@ class Table(
         fun quickSummary(bytes: ByteArray): String {
             if (!TextLines.looksLikeText(bytes)) throw TableException("it isn't a text file")
             val lines = TextLines.of(bytes)
+            Histograms.count(lines).let { h -> if (h > 0) return "$h histogram${if (h == 1) "" else "s"} · text only" }
             val t = parse(lines, false, 3000)
             var rows = 0
             for (i in t.firstDataLine until lines.size) if (lines[i].isNotBlank()) rows++
@@ -1011,8 +1119,12 @@ class Table(
     }
 }
 
-/** One column ready to plot: x in thousandths (milliseconds for times); NaN values mark breaks. */
-class TableSeries(val col: Int, val name: String, val unit: String, val t: LongArray, val v: FloatArray, val defaultOn: Boolean)
+/**
+ * One column ready to plot: x in thousandths (milliseconds for times); NaN values mark breaks.
+ * key: "c<col>", or "c<col>=<item>" for one item of a long-format column.
+ */
+class TableSeries(val col: Int, val name: String, val unit: String, val t: LongArray, val v: FloatArray, val defaultOn: Boolean,
+                  val key: String = "c$col")
 
 /** What the viewer shows about a table, without its data. */
 class TableMeta(
@@ -1137,9 +1249,16 @@ class TablePlot(
             // columns with a reading in every row share one x array
             var sharedT: LongArray? = null
             var sharedBreaks: IntArray? = null
-            val cols = t.numberCols
-            val shown = cols.filter { !t.counters[it] }.take(8).toSet()
+            val split = t.splitCols.isNotEmpty() && t.labels != null
+            val cols = when {
+                t.listLike -> emptyList()
+                split -> t.numberCols.filter { it !in t.splitCols }
+                else -> t.numberCols
+            }
             val series = ArrayList<TableSeries>()
+            if (split) series.addAll(splitSeries(t, sorted, allT, cnt, useBreaks))
+            val shown = if (split) emptySet() else firstShown(t, cols)
+            val usedNames = series.mapTo(HashSet()) { it.name }
             for (c in cols) {
                 val v = t.values[c]!!
                 var m = 0
@@ -1181,9 +1300,12 @@ class TablePlot(
                         vv[k++] = cv[i]
                     }
                 }
-                series.add(TableSeries(c, t.names[c], t.units[c], tt, vv, c in shown))
+                var nm = t.names[c]
+                if (split && !usedNames.add(nm)) nm = "$nm (column)"
+                series.add(TableSeries(c, nm, t.units[c], tt, vv, c in shown))
             }
-            val rowLabel = t.labels?.let { lab -> Array(cnt) { lab[sorted[it]] } }
+            // the cursor shows the row's text, except where rows of different items are mixed
+            val rowLabel = if (split) null else t.labels?.let { lab -> Array(cnt) { lab[sorted[it]] } }
             val meta = TableMeta(
                 delimiter = t.delimiterName(), names = t.names, units = t.units, kinds = t.kinds, counters = t.counters,
                 rows = t.rows, lineCount = t.lineCount, headerLine = t.headerLine, xKind = t.xKind, xName = t.xName,
@@ -1194,6 +1316,83 @@ class TablePlot(
             val bars = t.xKind == XKind.ROW && cnt in 1..60
             return TablePlot(meta, series, tMin, tMax, fitMin, fitMax, outside, n - cnt,
                 if (rowLabel != null) allT else null, rowLabel, bars)
+        }
+
+        /**
+         * Long format: one trace per item of each value column ("Toolface", "Toolface · Telemetered Value").
+         * Busiest items first, bookkeeping (sync words, sequence ids, states) last; the first eight on.
+         */
+        private fun splitSeries(t: Table, sorted: IntArray, allT: LongArray, cnt: Int, useBreaks: Boolean): List<TableSeries> {
+            val lab = t.labels!!
+            val index = HashMap<String, Int>()
+            val itemNames = ArrayList<String>()
+            val itemOf = IntArray(cnt) { i ->
+                val l = lab[sorted[i]]
+                if (l == null) -1 else index.getOrPut(l) { itemNames.add(l); itemNames.size - 1 }
+            }
+            val nItems = itemNames.size
+            val out = ArrayList<TableSeries>()
+            val usedNames = HashSet<String>()
+            var on = 0
+            for ((ci, c) in t.splitCols.withIndex()) {
+                val v = t.values[c]!!
+                val n = IntArray(nItems)
+                for (i in 0 until cnt) { val ix = itemOf[i]; if (ix >= 0 && !v[sorted[i]].isNaN() && !v[sorted[i]].isInfinite()) n[ix]++ }
+                val order = (0 until nItems).filter { n[it] > 0 }.sortedWith(
+                    compareBy<Int>({ if (HOUSEKEEPING_ITEM.containsMatchIn(itemNames[it].lowercase())) 1 else 0 }, { -n[it] }, { it }))
+                // gather each item's readings in time order
+                val ts = Array(nItems) { LongArray(n[it]) }
+                val vs = Array(nItems) { FloatArray(n[it]) }
+                val fill = IntArray(nItems)
+                for (i in 0 until cnt) {
+                    val ix = itemOf[i]
+                    if (ix < 0) continue
+                    val f = v[sorted[i]]
+                    if (f.isNaN() || f.isInfinite()) continue
+                    ts[ix][fill[ix]] = allT[i]; vs[ix][fill[ix]] = f; fill[ix]++
+                }
+                for (ix in order) {
+                    val m = n[ix]
+                    val br = if (useBreaks) breaks(ts[ix], m) else IntArray(0)
+                    val tt = withBreaks(ts[ix], m, br)
+                    val vv = FloatArray(m + br.size)
+                    var k = 0
+                    var b = 0
+                    for (i in 0 until m) {
+                        if (b < br.size && br[b] == i) { vv[k++] = Float.NaN; b++ }
+                        vv[k++] = vs[ix][i]
+                    }
+                    val item = itemNames[ix]
+                    var name = if (ci == 0) item else "$item · ${t.names[c]}"
+                    if (!usedNames.add(name)) { var d = 2; while (!usedNames.add("$name ($d)")) d++; name = "$name ($d)" }
+                    val defaultOn = ci == 0 && on < 8 && !HOUSEKEEPING_ITEM.containsMatchIn(item.lowercase())
+                    if (defaultOn) on++
+                    val key = "c$c=" + item.replace(',', ';').replace('|', '/')
+                    out.add(TableSeries(c, name, t.units[c], tt, vv, defaultOn, key))
+                }
+            }
+            return out
+        }
+
+        private val HOUSEKEEPING_ITEM = Table.HOUSEKEEPING
+        private val TRAILING_NUMBER = Regex("\\s*\\d+$")
+
+        /**
+         * The columns shown at first: the first eight that aren't record numbers, leaving out long
+         * numbered sets ("Rotation Gamma Sector 1" … "16"), which are better picked on purpose.
+         */
+        private fun firstShown(t: Table, cols: List<Int>): Set<Int> {
+            val real = cols.filter { !t.counters[it] }
+            val family = HashMap<String, Int>()
+            for (c in real) {
+                val b = TRAILING_NUMBER.replace(t.names[c], "")
+                if (b != t.names[c] && b.isNotBlank()) family[b] = (family[b] ?: 0) + 1
+            }
+            val pick = real.filter { c ->
+                val b = TRAILING_NUMBER.replace(t.names[c], "")
+                b == t.names[c] || b.isBlank() || (family[b] ?: 0) <= 4
+            }
+            return (pick.ifEmpty { real }).take(8).toSet()
         }
 
         private fun withBreaks(t: LongArray, n: Int, br: IntArray): LongArray {
@@ -1215,6 +1414,7 @@ class TextView(val lines: List<String>, val totalLines: Int, val truncated: Bool
         fun build(bytes: ByteArray, maxLines: Int = 5000): TextView {
             if (!TextLines.looksLikeText(bytes)) throw TableException("it isn't a text file")
             val tl = TextLines.of(bytes)
+            Histograms.layout(tl)?.let { return TextView(it, tl.size, false) }
             val n = tl.size
             val take = minOf(n, maxLines)
             val sample = ArrayList<String>()
@@ -1256,4 +1456,109 @@ class TextView(val lines: List<String>, val totalLines: Int, val truncated: Bool
             return TextView(out, n, n > take)
         }
     }
+}
+
+/**
+ * Summary files with histograms written across the page, like a MicroPulse lifetime ENVIRONMENT
+ * log ("Temperature Histogram bins [C],-20,-15,…" over "Temperature Histogram values [min],0,0,…"):
+ * shown one bin per line with its value and a bar, and the single values lined up.
+ */
+object Histograms {
+    private fun first(l: String) = l.substringBefore(',')
+    private fun isBins(l: String) = l.contains(',') && first(l).let { it.contains("histogram", true) && it.contains("bins", true) }
+    private fun isValues(l: String) = l.contains(',') && first(l).let { it.contains("histogram", true) && it.contains("values", true) }
+
+    /** Fields of a comma line, trimmed, with empty ones at the end dropped. */
+    private fun fields(l: String): List<String> {
+        val f = l.split(',').map { it.trim() }.toMutableList()
+        while (f.size > 1 && f.last().isEmpty()) f.removeAt(f.size - 1)
+        return f
+    }
+
+    /** How many bins/values pairs the file has (0 = not this kind of file). */
+    fun count(tl: TextLines): Int {
+        if (tl.size > 2000) return 0
+        var pairs = 0
+        for (i in 0 until tl.size - 1) if (isBins(tl[i]) && isValues(tl[i + 1])) pairs++
+        return pairs
+    }
+
+    private fun num(s: String): Double = s.trim().toDoubleOrNull() ?: Double.NaN
+
+    /** 172492 -> 172,492 and 72081.1 -> 72,081.1; anything else as written. */
+    private fun grouped(s: String): String {
+        val t = s.trim()
+        if (!Regex("-?\\d+(\\.\\d+)?").matches(t)) return t
+        val dot = t.indexOf('.')
+        val whole = if (dot >= 0) t.substring(0, dot) else t
+        val v = whole.toLongOrNull() ?: return t
+        return String.format(java.util.Locale.US, "%,d", v) + (if (dot >= 0) t.substring(dot) else "")
+    }
+
+    fun layout(tl: TextLines): List<String>? {
+        if (count(tl) == 0) return null
+        val n = tl.size
+        val lines = (0 until n).map { tl[it].trimEnd() }
+        val keyW = minOf(44, lines.filter { it.contains(',') && !isBins(it) && !isValues(it) }
+            .maxOfOrNull { first(it).trim().length } ?: 0)
+        val out = ArrayList<String>()
+        var i = 0
+        while (i < n) {
+            val l = lines[i]
+            if (i + 1 < n && isBins(l) && isValues(lines[i + 1])) {
+                val bf = fields(l)
+                val vf = fields(lines[i + 1])
+                val title = bf[0].replace(Regex("(?i)\\s*\\bbins\\b"), "").trim()
+                val per = Regex("\\[([^\\]]*)]").find(vf[0])?.groupValues?.get(1)?.trim().orEmpty()
+                val labels = bf.drop(1).toMutableList()
+                val vals = vf.drop(1)
+                // more values than labels: carry on the labels' even step (shock bins listed to 120 G, counted to 200 G)
+                if (vals.size > labels.size) {
+                    val nums = labels.map { num(it) }
+                    val k = nums.size
+                    val step = if (k >= 3) nums[k - 1] - nums[k - 2] else Double.NaN
+                    val even = k >= 3 && !step.isNaN() && step > 0 && (1 until k).all { j -> !nums[j].isNaN() && Math.abs(nums[j] - nums[j - 1] - step) < 1e-9 }
+                    for (j in labels.size until vals.size) {
+                        labels.add(if (even) Fmt0.of(nums[k - 1] + step * (j - k + 1)) else "bin ${j + 1}")
+                    }
+                }
+                val v = vals.map { num(it) }
+                val max = v.filter { !it.isNaN() }.maxOrNull() ?: 0.0
+                val texts = vals.map { grouped(it) }
+                val labW = labels.take(vals.size).maxOfOrNull { it.length } ?: 0
+                val valW = texts.maxOfOrNull { it.length } ?: 0
+                if (out.isNotEmpty() && out.last().isNotEmpty()) out.add("")
+                out.add(if (per.isNotEmpty()) "$title, $per per bin" else title)
+                for (j in vals.indices) {
+                    val x = v[j]
+                    val bar = if (max > 0 && !x.isNaN() && x > 0) {
+                        val w = Math.round(x / max * 24).toInt()
+                        if (w == 0) "\u258F" else "\u2588".repeat(w)
+                    } else ""
+                    out.add(("  " + labels[j].padStart(labW) + "  " + texts[j].padStart(valW) + "  " + bar).trimEnd())
+                }
+                out.add("")
+                i += 2
+                continue
+            }
+            if (l.contains(',')) {
+                val f = fields(l)
+                val key = f[0]
+                val rest = f.drop(1).filter { it.isNotEmpty() }.joinToString("  ") { grouped(it) }
+                // minutes of flow on/off are easier to read as hours too
+                val minutes = rest.trim().toDoubleOrNull()
+                val hours = if (minutes != null && key.contains("time", true) && Regex("(?i)\\[(minutes|min)]").containsMatchIn(key))
+                    String.format(java.util.Locale.US, "  (%,.1f h)", minutes / 60.0) else ""
+                out.add((key.padEnd(keyW) + "  " + rest + hours).trimEnd())
+            } else if (l.isNotBlank() || (out.isNotEmpty() && out.last().isNotEmpty())) out.add(l.trim())
+            i++
+        }
+        while (out.isNotEmpty() && out.last().isEmpty()) out.removeAt(out.size - 1)
+        return out
+    }
+}
+
+/** Numbers for labels: no ".0" on whole numbers. */
+private object Fmt0 {
+    fun of(v: Double): String = if (v == Math.rint(v) && Math.abs(v) < 1e15) v.toLong().toString() else v.toString()
 }

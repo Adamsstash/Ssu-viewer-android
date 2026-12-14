@@ -275,7 +275,7 @@ class TableView(val plot: TablePlot, val name: String, val rowNumbers: Boolean) 
         val keys = ArrayList<String>()
         val vis = LinkedHashSet<String>()
         for ((i, s) in plot.series.withIndex()) {
-            val key = "c${s.col}"
+            val key = s.key
             series[key] = PlotSeries(key, s.name, s.unit, TABLE_COLORS[i % TABLE_COLORS.size], s.t, s.v)
             keys.add(key)
             if (s.defaultOn) vis.add(key)
@@ -286,7 +286,7 @@ class TableView(val plot: TablePlot, val name: String, val rowNumbers: Boolean) 
 
     /** Columns worth plotting (not just record numbers). */
     val plottable: Int get() = plot.series.count { !meta.counters[it.col] }
-    val counterKeys: Set<String> = plot.series.filter { meta.counters[it.col] }.map { "c${it.col}" }.toSet()
+    val counterKeys: Set<String> = plot.series.filter { meta.counters[it.col] }.map { it.key }.toSet()
 
     private val pad = if (plot.bars) 0.6 else 0.0
     override val tMin get() = plot.tMin - pad
