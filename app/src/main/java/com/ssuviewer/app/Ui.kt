@@ -1163,7 +1163,7 @@ private fun TableColumnsDialog(vm: AppViewModel, tv: TableView, onDismiss: () ->
                         Checkbox(checked = on, onCheckedChange = { vm.setTableChannel(key, it) })
                         Column {
                             Text(s.name + if (s.unit.isNotEmpty()) " (${s.unit})" else "", color = traceColor(s.color), fontWeight = FontWeight.SemiBold)
-                            if (key in tv.counterKeys) Text("only counts up (record numbers, totals)", fontSize = 12.sp, color = Grey)
+                            if (key in tv.counterKeys) Text("a counter (record numbers, clock ticks)", fontSize = 12.sp, color = Grey)
                         }
                     }
                 }

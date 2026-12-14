@@ -42,6 +42,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 const val KIND_SSU = "ssu"
 const val KIND_TABLE = "table"
+/** Raised when the table reader changes what the file list says about a file (2: MicroPulse dumps). */
+const val TABLE_INFO_VERSION = 2
 
 /** One file in the list: a .ssu battery file or a .txt/.csv table. The app keeps its own copy, so files stay openable. */
 data class Entry(
@@ -188,7 +190,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             // start with an empty list if the index is damaged
         }
         entries = list
-        for (e in list) if (!e.isTable) readHeader(e.id) else if (e.info == null) readInfo(e.id)
+        // file-list lines from an older version of the table reader are read again
+        val stale = prefs.getInt("table_info_version", 1) < TABLE_INFO_VERSION
+        for (e in list) if (!e.isTable) readHeader(e.id) else if (e.info == null || stale) readInfo(e.id)
+        if (stale) prefs.edit().putInt("table_info_version", TABLE_INFO_VERSION).apply()
     }
 
     private fun saveIndex() {
