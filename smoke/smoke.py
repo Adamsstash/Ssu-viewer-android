@@ -782,6 +782,69 @@ def s_nothing():
     tap("OK")
 
 
+MP = "MicroPulse_0000_%s.csv"
+
+
+def list_top():
+    for _ in range(4):
+        sh("input swipe %d %d %d %d 300" % (W // 2, int(H * 0.35), W // 2, int(H * 0.85)))
+        time.sleep(0.4)
+    time.sleep(0.8)
+
+
+def columns_texts(tag):
+    tap("More")
+    tap("Columns…", pause=1.5)
+    shot(tag + "_columns")
+    t = texts()
+    tap("Done")
+    return t
+
+
+def mp_open(part, tag, columns=True):
+    to_list()
+    list_top()
+    open_from_list(MP % part)
+    time.sleep(1.5)
+    shot(tag)
+    if columns:
+        notes[tag + "_columns"] = columns_texts(tag)
+    else:
+        notes[tag + "_text"] = texts()[:90]
+
+
+@step("MicroPulse dump: labels, telemetry, lifetime")
+def s_micropulse():
+    f = "MicroPulse_Test.zip"
+    adb("push", os.path.join(FIX, f), "/data/local/tmp/" + f)
+    sh("cat /data/local/tmp/%s | run-as %s sh -c 'cat > cache/reports/%s'" % (f, PKG, f))
+    to_list()
+    view(f, "application/zip")
+    wait_for(MP % "CONTINUOUS_MEAS_20261011132347", 40)
+    time.sleep(4)
+    list_top()
+    ns = nodes()
+    notes["mp_message"] = snack(ns)
+    notes["mp_list"] = [t for t in texts(ns) if "MicroPulse" in t or "to plot" in t or "text only" in t or ".raw" in t]
+    shot("mp_list")
+    mp_open("CONTINUOUS_MEAS_20261011132347", "mp_continuous")
+    tap("File info")
+    time.sleep(1)
+    shot("mp_continuous_info")
+    notes["mp_continuous_info"] = [t for t in texts() if len(t) > 3][:60]
+    tap("Close")
+    mp_open("TELEM_20261011132601", "mp_telem")
+    mp_open("GAMMA_20261011132703", "mp_gamma")
+    mp_open("VOLTAGES_20261011131411", "mp_voltages")
+    mp_open("ENVIRONMENT_LIFETIME_20261011130758", "mp_environment", columns=False)
+    sh("input swipe %d %d %d %d 400" % (W // 2, int(H * 0.8), W // 2, int(H * 0.25)))
+    time.sleep(1)
+    shot("mp_environment_more")
+    mp_open("CONFIG_20261011132357", "mp_config", columns=False)
+    mp_open("SYSTEM_20261011130803", "mp_system", columns=False)
+    to_list()
+
+
 @step("a big CSV (600,000 rows)")
 def s_big_csv():
     import random
@@ -1019,8 +1082,10 @@ def s_looks():
     tap("Done")
 
 
-QUICK = ["install and set up", "first launch", "open a tool download zip with .txt files",
-         "custom plots: formula, overlay, X-Y, template", "templates from a .txt file", "appearance: dark and newspaper"]
+QUICK = ["install and set up", "first launch", "open a tool download zip with .txt files", "plot a tool .txt file",
+         "table columns and info", "a table as text", "time-at-temperature bars", "events file shows as text",
+         "shock and vibration, gamma", "one shared .csv opens straight away", "MicroPulse dump: labels, telemetry, lifetime",
+         "custom plots: formula, overlay, X-Y, template", "templates from a .txt file"]
 
 
 def main():
