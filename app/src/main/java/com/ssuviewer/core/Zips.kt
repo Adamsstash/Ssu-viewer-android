@@ -12,8 +12,8 @@ import java.util.UUID
 import java.util.zip.ZipFile
 import java.util.zip.ZipInputStream
 
-/** What a file is, judged from its name and its first bytes. */
-enum class FileKind { SSU, TABLE, ZIP, EXCEL, OTHER }
+/** What a file is, judged from its name and its first bytes. DOC: something to look at (PDF, Word, a picture, a text file). */
+enum class FileKind { SSU, TABLE, ZIP, DOC, OTHER }
 
 object FileKinds {
     val TABLE_EXT = listOf(".txt", ".csv", ".tsv", ".tab", ".log", ".dat", ".prn", ".asc")
@@ -50,13 +50,18 @@ object FileKinds {
 
     fun of(name: String, head: ByteArray): FileKind {
         val base = name.replace('\\', '/').substringAfterLast('/').lowercase()
-        if (EXCEL_EXT.any { base.endsWith(it) }) return FileKind.EXCEL
+        if (base.endsWith(".ssu")) return FileKind.SSU
+        // PDFs, Office files and pictures by their ending (Word and Excel files are zips inside)
+        if (DocTypes.byName(base) != null) return FileKind.DOC
         if (base.endsWith(".zip") || (isZip(head) && ZIP_DOCS.none { base.endsWith(it) })) return FileKind.ZIP
-        if (base.endsWith(".ssu") || looksLikeSsu(head)) return FileKind.SSU
+        if (looksLikeSsu(head)) return FileKind.SSU
         if (TextLines.looksLikeText(head)) {
             if (TABLE_EXT.any { base.endsWith(it) } || !base.contains('.')) return FileKind.TABLE
             if (looksLikeTable(head)) return FileKind.TABLE
+            // any other text file (a tool's .mwd setup, .xml, .json, .ini…) to read as text
+            return FileKind.DOC
         }
+        if (DocTypes.byContent(head) != null) return FileKind.DOC
         return FileKind.OTHER
     }
 
@@ -110,8 +115,8 @@ class ZipContents {
 }
 
 /**
- * Unpacks the files SSU Viewer can open from any zip: .ssu battery files and text tables, in
- * folders or in zips inside the zip. The zip's table of contents is read first, which copes with
+ * Unpacks the files SSU Viewer can open from any zip: .ssu battery files, text tables and
+ * documents (PDF, Word, pictures, other text), in folders or in zips inside the zip. The zip's table of contents is read first, which copes with
  * zips made by any program (Windows, Mac, phone apps, tool software); a damaged or cut-off zip
  * is then read front to back for every file that came through whole.
  */
@@ -238,11 +243,6 @@ object Zips {
             out.unreadable += "$base: it's password-protected"
             return true
         }
-        if (FileKinds.EXCEL_EXT.any { base.lowercase().endsWith(it) }) {
-            out.excel++
-            out.other(base)
-            return true
-        }
         // look at the start of it first, and unpack the rest only for files SSU Viewer opens
         var tmp: File? = null
         var kind = FileKind.OTHER
@@ -250,7 +250,7 @@ object Zips {
             open().use { inp ->
                 val head = FileKinds.readHead(inp)
                 kind = FileKinds.of(base, head)
-                if (kind == FileKind.SSU || kind == FileKind.TABLE || (kind == FileKind.ZIP && depth < MAX_DEPTH)) {
+                if (kind == FileKind.SSU || kind == FileKind.TABLE || kind == FileKind.DOC || (kind == FileKind.ZIP && depth < MAX_DEPTH)) {
                     val f = File(tmpDir, UUID.randomUUID().toString())
                     tmp = f
                     f.outputStream().use { o ->
@@ -274,10 +274,7 @@ object Zips {
         }
         val f = tmp
         when {
-            f == null -> {
-                if (kind == FileKind.EXCEL) out.excel++
-                out.other(base)
-            }
+            f == null -> out.other(base)
             kind == FileKind.ZIP -> try {
                 walkFile(f, "$source › $base", tmpDir, out, depth + 1)
             } catch (e: ZipProblem) {

@@ -116,14 +116,14 @@ import kotlinx.coroutines.withContext
 import java.io.File
 
 // Colours from the current look (Light, Dark or Newspaper).
-private val Blue: Color @Composable @ReadOnlyComposable get() = LocalLook.current.accent
-private val Grey: Color @Composable @ReadOnlyComposable get() = LocalLook.current.grey
-private val Red: Color @Composable @ReadOnlyComposable get() = LocalLook.current.red
-private val Ink: Color @Composable @ReadOnlyComposable get() = LocalLook.current.ink
-private val Soft: Color @Composable @ReadOnlyComposable get() = LocalLook.current.soft
-private val Faint: Color @Composable @ReadOnlyComposable get() = LocalLook.current.faint
-private val Rule: Color @Composable @ReadOnlyComposable get() = LocalLook.current.divider
-private val Disabled: Color @Composable @ReadOnlyComposable get() = LocalLook.current.disabled
+internal val Blue: Color @Composable @ReadOnlyComposable get() = LocalLook.current.accent
+internal val Grey: Color @Composable @ReadOnlyComposable get() = LocalLook.current.grey
+internal val Red: Color @Composable @ReadOnlyComposable get() = LocalLook.current.red
+internal val Ink: Color @Composable @ReadOnlyComposable get() = LocalLook.current.ink
+internal val Soft: Color @Composable @ReadOnlyComposable get() = LocalLook.current.soft
+internal val Faint: Color @Composable @ReadOnlyComposable get() = LocalLook.current.faint
+internal val Rule: Color @Composable @ReadOnlyComposable get() = LocalLook.current.divider
+internal val Disabled: Color @Composable @ReadOnlyComposable get() = LocalLook.current.disabled
 
 /** A trace's colour as shown in this look. */
 @Composable
@@ -267,6 +267,8 @@ fun SsuApp(vm: AppViewModel) {
 
             if (inCombined) {
                 CombinedViewerScreen(vm, snackbar)
+            } else if (inViewer && vm.currentEntry()?.isDoc == true) {
+                DocViewerScreen(vm, snackbar)
             } else if (inViewer && vm.currentEntry()?.isTable == true) {
                 TableViewerScreen(vm, snackbar)
             } else if (inViewer) {
@@ -279,7 +281,7 @@ fun SsuApp(vm: AppViewModel) {
                 FilesScreen(vm, snackbar,
                     onAddFiles = { addFiles.launch(arrayOf("*/*")) },
                     onAddFolder = { addFolder.launch(null) },
-                    onExport = { showExport = if (vm.entries.any { it.checked && !it.isTable }) "checked" else "all" },
+                    onExport = { showExport = if (vm.entries.any { it.checked && it.isSsu }) "checked" else "all" },
                     onThresholds = { openThresholds() })
             }
 
@@ -402,16 +404,16 @@ private fun FilesScreen(vm: AppViewModel, snackbar: SnackbarHostState, onAddFile
     var confirmRemoveAll by remember { mutableStateOf(false) }
     var showLooks by remember { mutableStateOf(false) }
     val entries = vm.entries
-    val nChecked = entries.count { it.checked && !it.isTable }
-    val nCheckedAll = entries.count { it.checked }
-    val anySsu = entries.any { !it.isTable }
+    val nChecked = entries.count { it.checked && it.isSsu }
+    val nCheckedAll = entries.count { it.checked && !it.isDoc }
+    val anySsu = entries.any { it.isSsu }
     Scaffold(
         topBar = {
             TopAppBar(
                 title = { Text(APP_NAME) },
                 actions = {
                     if (nCheckedAll >= 2) {
-                        TextButton(onClick = { vm.plotTogether(entries.filter { it.checked }.map { it.id }) }) { Text("Plot ($nCheckedAll)") }
+                        TextButton(onClick = { vm.plotTogether(entries.filter { it.checked && !it.isDoc }.map { it.id }) }) { Text("Plot ($nCheckedAll)") }
                     }
                     TextButton(onClick = onExport, enabled = anySsu) {
                         Text(if (nChecked > 0) "Export ($nChecked)" else "Export")
@@ -430,7 +432,7 @@ private fun FilesScreen(vm: AppViewModel, snackbar: SnackbarHostState, onAddFile
                                 onClick = { menu = false; vm.setUtcMode(!vm.utc) })
                             HorizontalDivider()
                             DropdownMenuItem(text = { Text("Check all") }, onClick = { menu = false; vm.checkAll(true) }, enabled = entries.isNotEmpty())
-                            DropdownMenuItem(text = { Text("Uncheck all") }, onClick = { menu = false; vm.checkAll(false) }, enabled = nChecked > 0)
+                            DropdownMenuItem(text = { Text("Uncheck all") }, onClick = { menu = false; vm.checkAll(false) }, enabled = nCheckedAll > 0)
                             DropdownMenuItem(text = { Text("Remove all") }, onClick = { menu = false; confirmRemoveAll = true },
                                 enabled = entries.isNotEmpty())
                         }
@@ -510,10 +512,10 @@ private fun FileRow(vm: AppViewModel, e: Entry) {
         Modifier.fillMaxWidth().clickable { vm.open(e.id) }.padding(start = 4.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Checkbox(checked = e.checked, onCheckedChange = { vm.toggleChecked(e.id) })
+        if (e.isDoc) DocBadge(e.name) else Checkbox(checked = e.checked, onCheckedChange = { vm.toggleChecked(e.id) })
         Column(Modifier.weight(1f)) {
             Text(e.name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (e.isTable) {
+            if (e.isTable || e.isDoc) {
                 val info = e.info ?: e.error
                 if (info != null) Text(info, fontSize = 13.sp, color = Soft, maxLines = 1, overflow = TextOverflow.Ellipsis)
             } else {
@@ -1082,7 +1084,7 @@ private fun CombinedViewerScreen(vm: AppViewModel, snackbar: SnackbarHostState) 
 }
 
 @Composable
-private fun TextTable(t: com.ssuviewer.core.TextView) {
+internal fun TextTable(t: com.ssuviewer.core.TextView) {
     val longest = remember(t) { t.lines.maxOfOrNull { it.length } ?: 0 }
     Column(Modifier.fillMaxSize()) {
         if (t.truncated) {
@@ -1253,9 +1255,9 @@ private fun KeyValue(k: String, v: String) {
 private fun ExportDialog(vm: AppViewModel, initialScope: String, onDismiss: () -> Unit, onChooseFolder: () -> Unit,
                          onExport: (ExportOptions) -> Unit) {
     val (fmt0, timing0, watson0) = remember { vm.exportPrefs() }
-    val current = vm.currentEntry()?.takeIf { !it.isTable }
-    val checked = vm.entries.filter { it.checked && !it.isTable }
-    val all = vm.entries.filter { !it.isTable }
+    val current = vm.currentEntry()?.takeIf { it.isSsu }
+    val checked = vm.entries.filter { it.checked && it.isSsu }
+    val all = vm.entries.filter { it.isSsu }
     var scope by remember {
         mutableStateOf(when {
             initialScope == "selected" && current != null -> "selected"
