@@ -16,6 +16,8 @@ import com.ssuviewer.core.Clock
 import com.ssuviewer.core.CsvWriter
 import com.ssuviewer.core.EvalResult
 import com.ssuviewer.core.ExportCancelled
+import com.ssuviewer.core.FileKind
+import com.ssuviewer.core.FileKinds
 import com.ssuviewer.core.Progress
 import com.ssuviewer.core.Rule
 import com.ssuviewer.core.Ssu
@@ -27,6 +29,8 @@ import com.ssuviewer.core.TextLines
 import com.ssuviewer.core.TextView
 import com.ssuviewer.core.ThresholdStore
 import com.ssuviewer.core.XKind
+import com.ssuviewer.core.ZipProblem
+import com.ssuviewer.core.Zips
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -165,6 +169,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private var decodeId: String? = null
 
     init {
+        // Android 14 refuses zips with file names like "/memory.csv" or "../x" unless told not to.
+        // Nothing here unpacks to a path from the zip (files get new names), so those zips are safe.
+        if (Build.VERSION.SDK_INT >= 34) {
+            try {
+                dalvik.system.ZipPathValidator.clearCallback()
+            } catch (e: Throwable) {
+                // older behaviour stays
+            }
+        }
         loadIndex()
     }
 
@@ -233,6 +246,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         var failed = 0
         var fromZips = 0
         var zipOthers = 0
+        var zipExcel = 0
+        /** Zips with nothing at all in them. */
+        val emptyZips = ArrayList<String>()
+        /** "name: why" for files in zips that couldn't be unpacked. */
+        val zipUnreadable = ArrayList<String>()
         val zipNames = ArrayList<String>()
         val zipErrors = ArrayList<String>()
         /** A few of the files that were skipped, for the message. */
@@ -241,42 +259,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val ids = ArrayList<String>()
     }
 
-    private enum class Kind { SSU, TABLE, ZIP, EXCEL, OTHER }
-
-    private fun kindOf(name: String, head: ByteArray): Kind {
-        val lower = name.lowercase()
-        if (EXCEL_EXT.any { lower.endsWith(it) }) return Kind.EXCEL
-        val zipMagic = head.size >= 4 && head[0] == 'P'.code.toByte() && head[1] == 'K'.code.toByte() && head[2] == 3.toByte() && head[3] == 4.toByte()
-        if (zipMagic || lower.endsWith(".zip")) return Kind.ZIP
-        if (lower.endsWith(".ssu") || looksLikeSsu(head)) return Kind.SSU
-        if (TextLines.looksLikeText(head) && (TABLE_EXT.any { lower.endsWith(it) } || !lower.substringAfterLast('/').contains('.'))) return Kind.TABLE
-        return Kind.OTHER
-    }
-
-    private fun looksLikeSsu(head: ByteArray): Boolean {
-        val n = minOf(head.size, 4096)
-        if (n == 0) return false
-        val s = String(head, 0, n, Charsets.ISO_8859_1)
-        val t = s.trimStart('\u00EF', '\u00BB', '\u00BF', ' ', '\n', '\r', '\t')
-        return t.startsWith("<") && (s.contains("<logger") || s.contains("loggerCommands"))
-    }
-
     private fun readHead(uri: Uri): ByteArray = try {
         ctx.contentResolver.openInputStream(uri)?.use { readHead(it) } ?: ByteArray(0)
     } catch (e: Exception) {
         ByteArray(0)
     }
 
-    private fun readHead(inp: java.io.InputStream): ByteArray {
-        val buf = ByteArray(65536)
-        var n = 0
-        while (n < buf.size) {
-            val r = inp.read(buf, n, buf.size - n)
-            if (r < 0) break
-            n += r
-        }
-        return buf.copyOf(n)
-    }
+    private fun readHead(inp: java.io.InputStream): ByteArray = FileKinds.readHead(inp)
 
     /** Add one file that is already copied into the app's folder as [dest]. */
     private fun addCopied(name: String, dest: File, kind: String, source: String?, c: AddCounts) {
@@ -305,91 +294,39 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private class Found(val name: String, val file: File, val kind: String, val source: String)
 
-    /** Every .ssu, .txt and .csv file inside a zip (subfolders and zips inside zips too). */
+    /**
+     * Every file SSU Viewer can open in a zip, whoever made it: .ssu battery files and text
+     * tables, in folders and in zips inside the zip. The zip is copied first, so its table of
+     * contents can be read (more reliable than reading it front to back).
+     */
     private fun extractZip(uri: Uri, zipName: String, c: AddCounts): List<Found> {
-        val out = ArrayList<Found>()
-        var others = 0
-        val otherNames = ArrayList<String>()
-        fun walk(zin: java.util.zip.ZipInputStream, depth: Int, where: String) {
-            while (true) {
-                val e = zin.nextEntry ?: break
-                if (e.isDirectory) continue
-                val path = e.name.replace('\\', '/')
-                val base = path.substringAfterLast('/')
-                val folder = path.substringBeforeLast('/', "")
-                val lower = base.lowercase()
-                if (path.startsWith("__MACOSX/") || base.startsWith("._") || base.isEmpty()) continue
-                val kind = when {
-                    lower.endsWith(".ssu") -> KIND_SSU
-                    TABLE_EXT.any { lower.endsWith(it) } -> KIND_TABLE
-                    else -> null
-                }
-                when {
-                    kind != null -> {
-                        val dest = fileOf(UUID.randomUUID().toString(), kind)
-                        var n = 0L
-                        dest.outputStream().use { o ->
-                            val buf = ByteArray(1 shl 16)
-                            while (true) {
-                                val r = zin.read(buf)
-                                if (r < 0) break
-                                n += r
-                                if (n > 512L * 1024 * 1024) throw java.io.IOException("$base is too large")
-                                o.write(buf, 0, r)
-                            }
-                        }
-                        val text = kind == KIND_SSU || dest.inputStream().use { TextLines.looksLikeText(readHead(it)) }
-                        if (text) out.add(Found(base, dest, kind, if (folder.isEmpty()) where else "$where › $folder"))
-                        else {
-                            dest.delete()
-                            others++
-                            if (otherNames.size < 4) otherNames += base
-                        }
-                    }
-                    lower.endsWith(".zip") && depth < 4 -> {
-                        // a zip inside the zip: read it without closing the outer one
-                        val inner = java.util.zip.ZipInputStream(object : java.io.FilterInputStream(zin) {
-                            override fun close() {}
-                        })
-                        walk(inner, depth + 1, "$where › $base")
-                    }
-                    else -> {
-                        others++
-                        if (otherNames.size < 4) otherNames += base
-                    }
-                }
-            }
-        }
-        // Zips made on Windows can have names that aren't UTF-8: then read it again with the old DOS code page.
-        val charsets = ArrayList<java.nio.charset.Charset>()
-        charsets.add(Charsets.UTF_8)
+        val work = File(ctx.cacheDir, "unzip-" + UUID.randomUUID())
+        work.mkdirs()
         try {
-            charsets.add(charset("IBM437"))
-        } catch (e: Exception) {
-            // not available on this phone
-        }
-        var lastError: Exception? = null
-        for (cs in charsets) {
-            out.forEach { it.file.delete() }
-            out.clear()
-            others = 0
-            otherNames.clear()
-            try {
-                ctx.contentResolver.openInputStream(uri)?.use { raw ->
-                    walk(java.util.zip.ZipInputStream(java.io.BufferedInputStream(raw, 1 shl 16), cs), 0, zipName)
-                } ?: throw java.io.IOException("couldn't open it")
-                c.zipOthers += others
-                for (o in otherNames) if (c.otherNames.size < 4) c.otherNames += o
-                return out
-            } catch (e: IllegalArgumentException) {
-                lastError = e
-            } catch (e: Exception) {
-                out.forEach { it.file.delete() }
-                throw e
+            val copy = File(work, "zip")
+            ctx.contentResolver.openInputStream(uri)?.use { inp -> copy.outputStream().use { inp.copyTo(it, 1 shl 16) } }
+                ?: throw ZipProblem("it couldn't be opened")
+            val z = Zips.extract(copy, zipName, work)
+            copy.delete()
+            if (z.files == 0) c.emptyZips += zipName
+            c.zipOthers += z.others
+            c.zipExcel += z.excel
+            for (o in z.otherNames) if (c.otherNames.size < 4) c.otherNames += o
+            c.zipUnreadable += z.unreadable
+            val out = ArrayList<Found>()
+            for (f in z.found) {
+                val kind = if (f.kind == FileKind.SSU) KIND_SSU else KIND_TABLE
+                val dest = fileOf(UUID.randomUUID().toString(), kind)
+                if (!f.file.renameTo(dest)) {
+                    f.file.inputStream().use { inp -> dest.outputStream().use { inp.copyTo(it, 1 shl 16) } }
+                    f.file.delete()
+                }
+                out += Found(f.name, dest, kind, f.source)
             }
+            return out
+        } finally {
+            work.deleteRecursively()
         }
-        out.forEach { it.file.delete() }
-        throw java.io.IOException("the file names in it couldn't be read (${lastError?.message})")
     }
 
     /**
@@ -404,8 +341,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             for (uri in uris) {
                 val name = withContext(Dispatchers.IO) { displayName(uri) } ?: "file"
                 val head = withContext(Dispatchers.IO) { readHead(uri) }
-                when (val k = kindOf(name, head)) {
-                    Kind.ZIP -> {
+                when (val k = FileKinds.of(name, head)) {
+                    FileKind.ZIP -> {
                         val res = withContext(Dispatchers.IO) {
                             try {
                                 Result.success(extractZip(uri, name, c))
@@ -424,8 +361,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                             c.zipErrors += "$name: ${friendly(e)}"
                         }
                     }
-                    Kind.SSU, Kind.TABLE -> {
-                        val kind = if (k == Kind.SSU) KIND_SSU else KIND_TABLE
+                    FileKind.SSU, FileKind.TABLE -> {
+                        val kind = if (k == FileKind.SSU) KIND_SSU else KIND_TABLE
                         val dest = fileOf(UUID.randomUUID().toString(), kind)
                         val ok = withContext(Dispatchers.IO) {
                             try {
@@ -442,11 +379,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         }
                         addCopied(name, dest, kind, null, c)
                     }
-                    Kind.EXCEL -> {
+                    FileKind.EXCEL -> {
                         c.excel++
                         if (c.otherNames.size < 4) c.otherNames += name
                     }
-                    Kind.OTHER -> {
+                    FileKind.OTHER -> {
                         c.skipped++
                         if (c.otherNames.size < 4) c.otherNames += name
                     }
@@ -462,14 +399,22 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Tell what happened: a short message, or a dialog when nothing could be added. */
     private fun report(c: AddCounts, fromPicker: Boolean) {
         val like = if (c.otherNames.isNotEmpty()) " (like ${c.otherNames.take(3).joinToString(", ")})" else ""
+        val unreadable = if (c.zipUnreadable.isEmpty()) "" else {
+            val shown = c.zipUnreadable.take(3).joinToString("; ")
+            val more = if (c.zipUnreadable.size > 3) " and ${c.zipUnreadable.size - 3} more" else ""
+            "Couldn't unpack ${plural(c.zipUnreadable.size, "file")} in the zip ($shown$more)."
+        }
         if (c.added == 0 && c.already == 0) {
             val lines = ArrayList<String>()
-            if (c.zipNames.isNotEmpty()) {
-                val one = c.zipNames.size == 1
-                lines += (if (one) c.zipNames[0] else "Those zip files") + " ${if (one) "has" else "have"} no .ssu, .txt or .csv files in ${if (one) "it" else "them"}." +
+            val withFiles = c.zipNames.filter { it !in c.emptyZips }
+            for (z in c.emptyZips) lines += "$z is empty."
+            if (withFiles.isNotEmpty()) {
+                val one = withFiles.size == 1
+                lines += (if (one) withFiles[0] else "Those zip files") + " ${if (one) "has" else "have"} no .ssu, .txt or .csv files in ${if (one) "it" else "them"}." +
                     if (c.zipOthers > 0) " There ${if (c.zipOthers == 1) "is" else "are"} ${plural(c.zipOthers, "other file")}$like." else ""
             }
-            if (c.excel > 0) lines += "Excel files can't be opened here. In Excel, save the sheet as CSV (File › Save As › CSV) and open that."
+            if (unreadable.isNotEmpty()) lines += unreadable
+            if (c.excel > 0 || c.zipExcel > 0) lines += "Excel files can't be opened here. In Excel, save the sheet as CSV (File › Save As › CSV) and open that."
             if (c.skipped > 0) {
                 val what = if (c.skipped == 1 && c.zipNames.isEmpty() && c.otherNames.isNotEmpty()) c.otherNames[0] else plural(c.skipped, "file") + like
                 lines += "SSU Viewer can't open $what. It opens .ssu battery files, .txt and .csv files, and zips of them."
@@ -499,6 +444,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             parts += if (c.already == 1) "That file is already in the list." else "Those ${c.already} files are already in the list."
         }
         if (c.zipOthers > 0) parts += "Skipped ${plural(c.zipOthers, "other file")} in the zip$like."
+        if (unreadable.isNotEmpty()) parts += unreadable
         if (c.excel > 0) parts += "Excel files can't be opened: save them as CSV."
         if (c.skipped > 0) parts += "Skipped ${plural(c.skipped, "file")} SSU Viewer can't open."
         if (c.failed > 0) parts += "${c.failed} couldn't be read."
@@ -1249,10 +1195,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     companion object {
-        val TABLE_EXT = listOf(".txt", ".csv", ".tsv", ".tab", ".log", ".dat", ".prn", ".asc")
-        val EXCEL_EXT = listOf(".xlsx", ".xlsm", ".xls", ".ods", ".numbers")
+        val TABLE_EXT = FileKinds.TABLE_EXT
 
         fun friendly(e: Throwable): String = when (e) {
+            is ZipProblem -> e.message ?: "it couldn't be read"
             is SsuException -> e.message ?: "can't read this file"
             is TableException -> e.message ?: "can't read this file"
             is java.io.IOException -> "could not read or write a file (${e.message})"

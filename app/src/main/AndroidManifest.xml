@@ -20,7 +20,7 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <!-- open a .ssu, .txt or .csv file, or a .zip holding them, from Files, Gmail, Drive, WhatsApp... -->
+            <!-- open a .ssu, .txt or .csv file, or any .zip, from Files, Gmail, Drive, Outlook, WhatsApp... -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -34,6 +34,9 @@
                 <data android:mimeType="application/zip" />
                 <data android:mimeType="application/x-zip" />
                 <data android:mimeType="application/x-zip-compressed" />
+                <data android:mimeType="application/zip-compressed" />
+                <data android:mimeType="application/x-compressed" />
+                <data android:mimeType="multipart/x-zip" />
                 <data android:mimeType="text/plain" />
                 <data android:mimeType="text/csv" />
                 <data android:mimeType="text/comma-separated-values" />
