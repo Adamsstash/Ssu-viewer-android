@@ -845,6 +845,72 @@ def s_micropulse():
     to_list()
 
 
+def list_texts():
+    """Every text in the file list, scrolling from the top to the bottom."""
+    to_list()
+    list_top()
+    seen = []
+    last = None
+    for _ in range(12):
+        ts = texts()
+        for t in ts:
+            if t not in seen:
+                seen.append(t)
+        if ts == last:
+            break
+        last = ts
+        sh("input swipe %d %d %d %d 300" % (W // 2, int(H * 0.8), W // 2, int(H * 0.35)))
+        time.sleep(0.8)
+    return seen
+
+
+@step("a zip from anywhere: odd zips, files found by what's in them")
+def s_generic_zip():
+    for f in ("Generic_Test.zip", "Locked_Test.zip"):
+        adb("push", os.path.join(FIX, f), "/data/local/tmp/" + f)
+        sh("cat /data/local/tmp/%s | run-as %s sh -c 'cat > cache/reports/%s'" % (f, PKG, f))
+    to_list()
+    # stored files with data descriptors, a name with an absolute path, an SSU named .xml, a table with no
+    # ending, a zip in a zip; opened as the zip type Outlook and Windows use
+    view("Generic_Test.zip", "application/x-zip-compressed")
+    msg = wait_until(lambda ns: snack(ns) or find("Nothing to open", True, ns), 60, "a message after the zip")
+    ns = nodes()
+    notes["generic_message"] = snack(ns) or [t for t in texts(ns) if len(t) > 20]
+    shot("generic_added")
+    seen = list_texts()
+    notes["generic_list"] = [t for t in seen if "Generic_Test.zip" in t or t in (
+        "battery snapshot.xml", "Batt0009", "stream.csv", "Temp0002.txt", "xabs_table.csv", "notes.pdf")]
+    missing = [n for n in ("battery snapshot.xml", "Batt0009", "stream.csv", "Temp0002.txt", "xabs_table.csv") if n not in seen]
+    if missing:
+        raise AssertionError("not added from the zip: %s (message: %s)" % (missing, notes["generic_message"]))
+    if "notes.pdf" in seen:
+        raise AssertionError("notes.pdf was added")
+    # the SSU file found by what's in it opens as a battery file
+    to_list()
+    list_top()
+    for _ in range(8):
+        n = find("battery snapshot.xml")
+        if n:
+            tap_xy(*center(n), pause=1.5)
+            break
+        sh("input swipe %d %d %d %d 400" % (W // 2, int(H * 0.75), W // 2, int(H * 0.35)))
+        time.sleep(1)
+    else:
+        raise AssertionError("battery snapshot.xml isn't in the list")
+    wait_until(viewer_ready, 90, "the battery viewer")
+    shot("generic_ssu_viewer")
+    to_list()
+    # one file password-protected: the other is added, and the message says which one was locked
+    view("Locked_Test.zip", "application/zip")
+    wait_until(lambda ns: snack(ns) or find("Nothing to open", True, ns), 60, "a message after the locked zip")
+    ns = nodes()
+    notes["locked_message"] = snack(ns) or [t for t in texts(ns) if len(t) > 20]
+    shot("locked_zip")
+    if "password" not in str(notes["locked_message"]):
+        raise AssertionError("the message doesn't mention the locked file: %s" % notes["locked_message"])
+    to_list()
+
+
 @step("a big CSV (600,000 rows)")
 def s_big_csv():
     import random
@@ -1082,10 +1148,9 @@ def s_looks():
     tap("Done")
 
 
-QUICK = ["install and set up", "first launch", "open a tool download zip with .txt files", "plot a tool .txt file",
-         "table columns and info", "a table as text", "time-at-temperature bars", "events file shows as text",
-         "shock and vibration, gamma", "one shared .csv opens straight away", "MicroPulse dump: labels, telemetry, lifetime",
-         "custom plots: formula, overlay, X-Y, template", "templates from a .txt file"]
+QUICK = ["install and set up", "first launch", "open a tool download zip with .txt files",
+         "one shared .csv opens straight away", "a zip with nothing to open", "MicroPulse dump: labels, telemetry, lifetime",
+         "a zip from anywhere: odd zips, files found by what's in them"]
 
 
 def main():
