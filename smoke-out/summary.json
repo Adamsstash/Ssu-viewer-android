@@ -4,63 +4,63 @@
       "step": "install and set up",
       "ok": true,
       "error": "",
-      "seconds": 3.9,
+      "seconds": 6.9,
       "app_running": false
     },
     {
       "step": "first launch",
       "ok": true,
       "error": "",
-      "seconds": 7.2,
+      "seconds": 7.8,
       "app_running": true
     },
     {
       "step": "open a tool download zip with .txt files",
       "ok": true,
       "error": "",
-      "seconds": 11.5,
+      "seconds": 12.3,
       "app_running": true
     },
     {
       "step": "one shared .csv opens straight away",
       "ok": true,
       "error": "",
-      "seconds": 19.4,
+      "seconds": 24.4,
       "app_running": true
     },
     {
       "step": "a zip with nothing to open",
       "ok": true,
       "error": "",
-      "seconds": 8.8,
+      "seconds": 8.7,
       "app_running": true
     },
     {
       "step": "MicroPulse dump: labels, telemetry, lifetime",
       "ok": true,
       "error": "",
-      "seconds": 224.4,
+      "seconds": 230.7,
       "app_running": true
     },
     {
       "step": "a zip from anywhere: odd zips, files found by what's in them",
-      "ok": false,
-      "error": "AssertionError: notes.pdf was added",
-      "seconds": 24.6,
+      "ok": true,
+      "error": "",
+      "seconds": 58.5,
       "app_running": true
     },
     {
       "step": "documents from a zip: PDF, Word, picture, .mwd as text",
       "ok": true,
       "error": "",
-      "seconds": 273.5,
+      "seconds": 298.5,
       "app_running": true
     },
     {
       "step": "appearance: dark and newspaper",
       "ok": true,
       "error": "",
-      "seconds": 188.7,
+      "seconds": 188.9,
       "app_running": true
     }
   ],
@@ -305,6 +305,7 @@
       "xabs_table.csv",
       "Generic_Test.zip"
     ],
+    "locked_message": "Added 1 .txt/.csv file from Locked_Test.zip. Couldn't unpack 1 file in the zip (locked.csv: it's password-protected).",
     "docs_message": "Added 8 documents from Docs_Test.zip. Skipped 1 other file in the zip (like memory.raw).",
     "docs_list": [
       "report.docx",
