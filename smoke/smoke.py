@@ -883,8 +883,8 @@ def s_generic_zip():
     missing = [n for n in ("battery snapshot.xml", "Batt0009", "stream.csv", "Temp0002.txt", "xabs_table.csv") if n not in seen]
     if missing:
         raise AssertionError("not added from the zip: %s (message: %s)" % (missing, notes["generic_message"]))
-    if "notes.pdf" in seen:
-        raise AssertionError("notes.pdf was added")
+    if "notes.pdf" not in seen:
+        raise AssertionError("notes.pdf wasn't added (documents are kept)")
     # the SSU file found by what's in it opens as a battery file
     to_list()
     list_top()
