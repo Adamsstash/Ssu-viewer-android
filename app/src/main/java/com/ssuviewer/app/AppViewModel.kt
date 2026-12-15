@@ -13,6 +13,9 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.ssuviewer.core.Clock
+import com.ssuviewer.core.DocType
+import com.ssuviewer.core.DocTypes
+import com.ssuviewer.core.WordDoc
 import com.ssuviewer.core.CsvWriter
 import com.ssuviewer.core.EvalResult
 import com.ssuviewer.core.ExportCancelled
@@ -46,6 +49,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 const val KIND_SSU = "ssu"
 const val KIND_TABLE = "table"
+/** Something to look at: a PDF, Word document, picture or text file (like a tool's .mwd setup). */
+const val KIND_DOC = "doc"
 /** Raised when the table reader changes what the file list says about a file (2: MicroPulse dumps). */
 const val TABLE_INFO_VERSION = 2
 
@@ -65,6 +70,8 @@ data class Entry(
     val checked: Boolean = false,
 ) {
     val isTable: Boolean get() = kind == KIND_TABLE
+    val isSsu: Boolean get() = kind == KIND_SSU
+    val isDoc: Boolean get() = kind == KIND_DOC
 }
 
 data class ExportOptions(
@@ -195,7 +202,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     if (fileOf(id, kind).exists()) {
                         list.add(Entry(id, o.getString("name"), o.optLong("size"), kind, info = info,
                             source = o.optString("source").takeIf { it.isNotEmpty() },
-                            status = if (kind == KIND_TABLE && info != null) "" else "Reading…"))
+                            status = if ((kind == KIND_TABLE || kind == KIND_DOC) && info != null) "" else "Reading…"))
                     }
                 }
             }
@@ -205,7 +212,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         entries = list
         // file-list lines from an older version of the table reader are read again
         val stale = prefs.getInt("table_info_version", 1) < TABLE_INFO_VERSION
-        for (e in list) if (!e.isTable) readHeader(e.id) else if (e.info == null || stale) readInfo(e.id)
+        for (e in list) when {
+            e.isDoc -> if (e.info == null) readDocInfo(e.id)
+            e.isTable -> if (e.info == null || stale) readInfo(e.id)
+            else -> readHeader(e.id)
+        }
         if (stale) prefs.edit().putInt("table_info_version", TABLE_INFO_VERSION).apply()
     }
 
@@ -224,7 +235,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         entries = entries.map { if (it.id == id) f(it) else it }
     }
 
-    fun fileOf(id: String, kind: String = KIND_SSU) = File(dir, if (kind == KIND_TABLE) "$id.tbl" else "$id.ssu")
+    fun fileOf(id: String, kind: String = KIND_SSU) = File(dir, when (kind) { KIND_TABLE -> "$id.tbl"; KIND_DOC -> "$id.file"; else -> "$id.ssu" })
     fun fileOf(e: Entry) = fileOf(e.id, e.kind)
 
     private fun displayName(uri: Uri): String? {
@@ -240,6 +251,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private class AddCounts {
         var added = 0
         var addedTables = 0
+        var addedDocs = 0
         var already = 0
         var skipped = 0
         var excel = 0
@@ -286,10 +298,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         entries = entries + Entry(id, name, size, kind, source = source)
         c.added++
         c.ids += id
-        if (kind == KIND_TABLE) {
-            c.addedTables++
-            readInfo(id)
-        } else readHeader(id)
+        when (kind) {
+            KIND_TABLE -> {
+                c.addedTables++
+                readInfo(id)
+            }
+            KIND_DOC -> {
+                c.addedDocs++
+                readDocInfo(id)
+            }
+            else -> readHeader(id)
+        }
     }
 
     private class Found(val name: String, val file: File, val kind: String, val source: String)
@@ -315,7 +334,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             c.zipUnreadable += z.unreadable
             val out = ArrayList<Found>()
             for (f in z.found) {
-                val kind = if (f.kind == FileKind.SSU) KIND_SSU else KIND_TABLE
+                val kind = when (f.kind) { FileKind.SSU -> KIND_SSU; FileKind.DOC -> KIND_DOC; else -> KIND_TABLE }
                 val dest = fileOf(UUID.randomUUID().toString(), kind)
                 if (!f.file.renameTo(dest)) {
                     f.file.inputStream().use { inp -> dest.outputStream().use { inp.copyTo(it, 1 shl 16) } }
@@ -361,8 +380,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                             c.zipErrors += "$name: ${friendly(e)}"
                         }
                     }
-                    FileKind.SSU, FileKind.TABLE -> {
-                        val kind = if (k == FileKind.SSU) KIND_SSU else KIND_TABLE
+                    FileKind.SSU, FileKind.TABLE, FileKind.DOC -> {
+                        val kind = when (k) { FileKind.SSU -> KIND_SSU; FileKind.DOC -> KIND_DOC; else -> KIND_TABLE }
                         val dest = fileOf(UUID.randomUUID().toString(), kind)
                         val ok = withContext(Dispatchers.IO) {
                             try {
@@ -378,10 +397,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                             continue
                         }
                         addCopied(name, dest, kind, null, c)
-                    }
-                    FileKind.EXCEL -> {
-                        c.excel++
-                        if (c.otherNames.size < 4) c.otherNames += name
                     }
                     FileKind.OTHER -> {
                         c.skipped++
@@ -410,14 +425,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             for (z in c.emptyZips) lines += "$z is empty."
             if (withFiles.isNotEmpty()) {
                 val one = withFiles.size == 1
-                lines += (if (one) withFiles[0] else "Those zip files") + " ${if (one) "has" else "have"} no .ssu, .txt or .csv files in ${if (one) "it" else "them"}." +
+                lines += (if (one) withFiles[0] else "Those zip files") + " ${if (one) "has" else "have"} nothing SSU Viewer can open in ${if (one) "it" else "them"}." +
                     if (c.zipOthers > 0) " There ${if (c.zipOthers == 1) "is" else "are"} ${plural(c.zipOthers, "other file")}$like." else ""
             }
             if (unreadable.isNotEmpty()) lines += unreadable
             if (c.excel > 0 || c.zipExcel > 0) lines += "Excel files can't be opened here. In Excel, save the sheet as CSV (File › Save As › CSV) and open that."
             if (c.skipped > 0) {
                 val what = if (c.skipped == 1 && c.zipNames.isEmpty() && c.otherNames.isNotEmpty()) c.otherNames[0] else plural(c.skipped, "file") + like
-                lines += "SSU Viewer can't open $what. It opens .ssu battery files, .txt and .csv files, and zips of them."
+                lines += "SSU Viewer can't open $what. It opens .ssu battery files, .txt and .csv tables, PDFs, Word documents, pictures, text files, and zips of them."
             }
             if (c.failed > 0) lines += "${plural(c.failed, "file")} couldn't be read (empty or unreadable)."
             for (z in c.zipErrors) lines += "Couldn't open $z."
@@ -426,12 +441,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         val parts = ArrayList<String>()
-        val nSsu = c.added - c.addedTables
+        val nSsu = c.added - c.addedTables - c.addedDocs
         if (c.added > 0) {
-            val what = when {
-                nSsu > 0 && c.addedTables > 0 -> "${plural(nSsu, ".ssu file")} and ${plural(c.addedTables, ".txt/.csv file")}"
-                nSsu > 0 -> plural(nSsu, ".ssu file")
-                else -> plural(c.addedTables, ".txt/.csv file")
+            val bits = listOfNotNull(
+                nSsu.takeIf { it > 0 }?.let { plural(it, ".ssu file") },
+                c.addedTables.takeIf { it > 0 }?.let { plural(it, ".txt/.csv file") },
+                c.addedDocs.takeIf { it > 0 }?.let { plural(it, "document") })
+            val what = when (bits.size) {
+                1 -> bits[0]
+                2 -> "${bits[0]} and ${bits[1]}"
+                else -> "${bits[0]}, ${bits[1]} and ${bits[2]}"
             }
             val zips = if (c.zipNames.size == 1) c.zipNames[0] else "${c.zipNames.size} zip files"
             parts += "Added $what" + when {
@@ -445,7 +464,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
         if (c.zipOthers > 0) parts += "Skipped ${plural(c.zipOthers, "other file")} in the zip$like."
         if (unreadable.isNotEmpty()) parts += unreadable
-        if (c.excel > 0) parts += "Excel files can't be opened: save them as CSV."
         if (c.skipped > 0) parts += "Skipped ${plural(c.skipped, "file")} SSU Viewer can't open."
         if (c.failed > 0) parts += "${c.failed} couldn't be read."
         for (z in c.zipErrors) parts += "Couldn't open $z."
@@ -486,7 +504,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             rows.sortBy { it.second.lowercase() }
             for ((id, name, mime) in rows) {
                 if (mime == DocumentsContract.Document.MIME_TYPE_DIR) walk(tree, id, out, depth + 1)
-                else if (name.lowercase().let { n -> n.endsWith(".ssu") || n.endsWith(".zip") || TABLE_EXT.any { n.endsWith(it) } }) {
+                else if (name.lowercase().let { n -> n.endsWith(".ssu") || n.endsWith(".zip") || TABLE_EXT.any { n.endsWith(it) } ||
+                        n.substringAfterLast('.', "") in DocTypes.EXTENSIONS }) {
                     out.add(DocumentsContract.buildDocumentUriUsingTree(tree, id))
                 }
             }
@@ -560,7 +579,98 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun toggleChecked(id: String) = update(id) { it.copy(checked = !it.checked) }
 
     fun checkAll(on: Boolean) {
-        entries = entries.map { it.copy(checked = on) }
+        entries = entries.map { if (it.isDoc) it else it.copy(checked = on) }
+    }
+
+    // ---------------- documents ----------------
+    /** What kind of document an entry is (from its name and first bytes). */
+    fun docTypeOf(e: Entry): DocType? = try {
+        DocTypes.of(e.name, fileOf(e).inputStream().use { FileKinds.readHead(it) })
+    } catch (x: Exception) {
+        null
+    }
+
+    private fun readDocInfo(id: String) {
+        viewModelScope.launch {
+            val e = entries.firstOrNull { it.id == id } ?: return@launch
+            val info = withContext(Dispatchers.IO) {
+                headerGate.withPermit {
+                    try {
+                        docInfo(e)
+                    } catch (t: Throwable) {
+                        "Couldn't read it: ${friendly(t)}"
+                    }
+                }
+            }
+            update(id) { it.copy(info = info, status = "") }
+            saveIndex()
+        }
+    }
+
+    /** The file list's line for a document: "PDF · 12 pages", "Word document · 1,240 words". */
+    private fun docInfo(e: Entry): String {
+        val f = fileOf(e)
+        val t = docTypeOf(e) ?: return "Opens in another app"
+        return when (t) {
+            DocType.PDF -> try {
+                android.graphics.pdf.PdfRenderer(android.os.ParcelFileDescriptor.open(f, android.os.ParcelFileDescriptor.MODE_READ_ONLY)).use {
+                    "PDF · ${plural(it.pageCount, "page")}"
+                }
+            } catch (x: SecurityException) {
+                "PDF · password-protected"
+            } catch (x: Exception) {
+                "PDF"
+            }
+            DocType.DOCX, DocType.DOC, DocType.RTF -> try {
+                val n = WordDoc.read(f, t).words()
+                "${t.label} · ${String.format(java.util.Locale.US, "%,d", n)} ${if (n == 1) "word" else "words"}"
+            } catch (x: Exception) {
+                "${t.label} · ${x.message ?: "can't be read here"}"
+            }
+            DocType.PICTURE -> {
+                val o = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                android.graphics.BitmapFactory.decodeFile(f.path, o)
+                if (o.outWidth > 0) "Picture · ${o.outWidth} × ${o.outHeight}" else "Picture"
+            }
+            DocType.TEXT -> {
+                val lines = TextLines.of(f.readBytes()).size
+                "Text · ${plural(lines, "line")}"
+            }
+            DocType.EXCEL, DocType.POWERPOINT, DocType.OFFICE -> "${t.label} · opens in another app"
+        }
+    }
+
+    /** A copy with the document's own name (for other apps, which go by the name), as a shareable link. */
+    fun docUri(e: Entry, asText: String? = null): Uri {
+        val folder = File(ctx.cacheDir, "reports/open").apply { mkdirs() }
+        folder.listFiles()?.forEach { if (System.currentTimeMillis() - it.lastModified() > 3_600_000L) it.delete() }
+        val safe = e.name.replace(Regex("[\\\\/:*?\"<>|]"), "_").ifBlank { "file" }
+        val out = if (asText != null) File(folder, safe.substringBeforeLast('.', safe) + ".txt") else File(folder, safe)
+        if (asText != null) out.writeText(asText) else fileOf(e).copyTo(out, overwrite = true)
+        return androidx.core.content.FileProvider.getUriForFile(ctx, ctx.packageName + ".files", out)
+    }
+
+    /** All of a document's text: Word documents without formatting, text files as they are. */
+    fun docText(e: Entry): String {
+        val f = fileOf(e)
+        return when (val t = docTypeOf(e)) {
+            DocType.DOCX, DocType.DOC, DocType.RTF -> WordDoc.read(f, t).plainText()
+            else -> TextLines.of(f.readBytes()).let { tl -> (0 until tl.size).joinToString("\n") { tl[it] } }
+        }
+    }
+
+    fun mimeOf(e: Entry, t: DocType?): String {
+        val ext = e.name.substringAfterLast('.', "").lowercase()
+        android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)?.let { return it }
+        return when (t) {
+            DocType.PDF -> "application/pdf"
+            DocType.DOCX -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            DocType.DOC -> "application/msword"
+            DocType.RTF -> "application/rtf"
+            DocType.PICTURE -> "image/*"
+            DocType.TEXT -> "text/plain"
+            else -> "application/octet-stream"
+        }
     }
 
     // ---------------- opening a file ----------------
@@ -569,6 +679,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (combinedIds != null) closeCombined()
         currentId = id
         clearRunState()
+        if (e.isDoc) {
+            loadError = null
+            loading = null
+            return
+        }
         if (e.isTable) {
             openTable(e, false)
             return
@@ -722,7 +837,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Plot the given files together: stacked plots sharing one time axis. */
     fun plotTogether(ids: List<String>) {
-        val picked = ids.mapNotNull { id -> entries.firstOrNull { it.id == id } }
+        val picked = ids.mapNotNull { id -> entries.firstOrNull { it.id == id && !it.isDoc } }
         if (picked.size < 2) {
             message = "Check the boxes next to two or more files, then tap Plot."
             return
@@ -1074,7 +1189,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         prefs.edit().putString("export_fmt", o.fmt).putBoolean("export_timing", o.timing).putBoolean("export_watson", o.watson).apply()
-        val ssuIds = o.ids.filter { id -> entries.any { it.id == id && !it.isTable } }
+        val ssuIds = o.ids.filter { id -> entries.any { it.id == id && it.isSsu } }
         if (ssuIds.isEmpty()) {
             message = "There are no .ssu files to export."
             return
