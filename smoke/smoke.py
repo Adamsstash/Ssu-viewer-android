@@ -197,7 +197,7 @@ def view(uri_name, mime):
 def snack(ns=None):
     """Text of the snackbar, if one is showing."""
     for t in texts(ns):
-        if t.startswith(("Added", "Skipped", "Couldn't", "No .ssu", "Thresholds saved", "That password", "Saved", "Wrote",
+        if t.startswith(("Added", "Skipped", "Couldn't", "No .ssu", "No app", "Thresholds saved", "That password", "Saved", "Wrote",
                          "That file is", "Those ", "There are no")):
             return t
     return None
@@ -911,6 +911,74 @@ def s_generic_zip():
     to_list()
 
 
+DOCS = ["report.pdf", "report.docx", "report.doc", "report.rtf", "photo.jpg", "tool.mwd", "sheet.xlsx", "report.odt"]
+
+
+def open_doc(name, wait_text, tag, timeout=40):
+    to_list()
+    list_top()
+    for _ in range(10):
+        n = find(name)
+        if n:
+            tap_xy(*center(n), pause=2.0)
+            break
+        sh("input swipe %d %d %d %d 400" % (W // 2, int(H * 0.75), W // 2, int(H * 0.35)))
+        time.sleep(1)
+    else:
+        raise AssertionError("%s isn't in the list" % name)
+    if wait_text:
+        wait_until(lambda ns: any(wait_text in (x["text"] or "") for x in ns), timeout, repr(wait_text))
+    else:
+        time.sleep(5)
+    shot(tag)
+    return texts()
+
+
+@step("documents from a zip: PDF, Word, picture, .mwd as text")
+def s_docs():
+    f = "Docs_Test.zip"
+    adb("push", os.path.join(FIX, f), "/data/local/tmp/" + f)
+    sh("cat /data/local/tmp/%s | run-as %s sh -c 'cat > cache/reports/%s'" % (f, PKG, f))
+    to_list()
+    view(f, "application/zip")
+    wait_until(lambda ns: snack(ns) or find("Nothing to open", True, ns), 60, "a message after the zip")
+    notes["docs_message"] = snack(nodes())
+    time.sleep(4)   # the list lines (pages, words) are read in the background
+    shot("docs_added")
+    seen = list_texts()
+    notes["docs_list"] = [t for t in seen if any(t.startswith(d) for d in DOCS) or " · " in t and any(
+        k in t for k in ("PDF", "Word", "Picture", "Text", "Rich", "Excel", "Document"))]
+    missing = [d for d in DOCS if d not in seen]
+    if missing:
+        raise AssertionError("not added from the zip: %s (message: %s)" % (missing, notes["docs_message"]))
+    if "memory.raw" in seen:
+        raise AssertionError("memory.raw was added")
+    list_top()
+    shot("docs_list")
+    open_doc("report.pdf", None, "doc_pdf")
+    sh("input swipe %d %d %d %d 300" % (W // 2, int(H * 0.8), W // 2, int(H * 0.25)))
+    time.sleep(3)
+    shot("doc_pdf_scrolled")
+    notes["docx_text"] = open_doc("report.docx", "Tool Failure Report - Pulser 705", "doc_docx")[:40]
+    sh("input swipe %d %d %d %d 300" % (W // 2, int(H * 0.8), W // 2, int(H * 0.3)))
+    time.sleep(2)
+    shot("doc_docx_scrolled")
+    notes["doc_text"] = open_doc("report.doc", "Battery voltage steady at 28.6 V", "doc_doc")[:30]
+    notes["rtf_text"] = open_doc("report.rtf", "Flush the plenum", "doc_rtf")[:30]
+    open_doc("photo.jpg", None, "doc_photo")
+    notes["mwd_text"] = open_doc("tool.mwd", "Pulse Width: 0.8", "doc_mwd")[:20]
+    tap("More")
+    tap("Share as text", pause=2.5)
+    shot("doc_share_text")
+    notes["share_text_screen"] = texts()[:12]
+    back(1.5)
+    notes["xlsx"] = open_doc("sheet.xlsx", "Open in another app", "doc_xlsx")[:12]
+    tap("Open in another app", pause=3)
+    shot("doc_xlsx_open")
+    notes["xlsx_open"] = snack(nodes()) or texts()[:10]
+    to_list()
+
+
 @step("a big CSV (600,000 rows)")
 def s_big_csv():
     import random
@@ -1123,6 +1191,7 @@ def s_looks():
         tap(label, pause=1.5)
         shot("look_%s_dialog" % tag)
         tap("Done", pause=1)
+        list_top()
         shot("look_%s_list" % tag)
         tap("BM-7.ssu")
         wait_until(viewer_ready, 90, "BM-7 to load")
@@ -1142,6 +1211,8 @@ def s_looks():
         tap("Cancel")
         tap("Back")
         wait_until(on_list, 10, "the file list")
+        open_doc("report.docx", "Tool Failure Report - Pulser 705", "look_%s_docx" % tag)
+        to_list()
     tap("More")
     tap("Appearance…", pause=1.5)
     tap("Light")
@@ -1150,7 +1221,8 @@ def s_looks():
 
 QUICK = ["install and set up", "first launch", "open a tool download zip with .txt files",
          "one shared .csv opens straight away", "a zip with nothing to open", "MicroPulse dump: labels, telemetry, lifetime",
-         "a zip from anywhere: odd zips, files found by what's in them"]
+         "a zip from anywhere: odd zips, files found by what's in them", "documents from a zip: PDF, Word, picture, .mwd as text",
+         "appearance: dark and newspaper"]
 
 
 def main():
